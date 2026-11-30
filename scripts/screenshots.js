@@ -10,6 +10,15 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
+  // Never deliver a real message to billing@ during this UI check.
+  const emailCalls = [];
+  await page.route('https://formsubmit.co/**', async (route) => {
+    const req = route.request();
+    const buf = req.postDataBuffer();
+    const raw = buf ? buf.toString('latin1') : '';
+    emailCalls.push({ url: req.url(), method: req.method(), raw, hasFile: /filename=/.test(raw) });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: 'true', message: 'Mocked. No email was sent.' }) });
+  });
   await page.goto(BASE); await page.waitForSelector('.card');
   ok((await page.textContent('#resultCount')).includes('1,756'), 'catalog loaded 1,756 items');
   ok((await page.textContent('#modeNote')).includes('Shared server'), 'shared-server mode note');
@@ -67,14 +76,29 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await page.evaluate(() => document.querySelector('.drawer-body').scrollTop = 0);
   await shot(page, 'cart_checkout.png');
   await page.click('#submitPO'); await page.waitForSelector('#receiptModal.open');
-  const rid = await page.textContent('#receiptModal .po-id'); ok(/^PO-\d{8}-\d{3}$/.test(rid), 'receipt shown: ' + rid);
+  const rid = (await page.textContent('#receiptModal .po-id')).trim(); ok(/^PO-\d{8}-\d{3}$/.test(rid), 'receipt shown: ' + rid);
+  ok((await page.textContent('#emailStatus')).includes('Emailed to billing@foxcretesupply.com'), 'receipt says the PO was emailed');
+  ok(emailCalls.length === 1 && emailCalls[0].url === 'https://formsubmit.co/ajax/billing@foxcretesupply.com' && emailCalls[0].method === 'POST', 'FormSubmit mocked at the billing endpoint');
+  const mail = emailCalls[0].raw;
+  ok(mail.includes('name="_subject"') && mail.includes(rid) && mail.includes('Smith Patio') && mail.includes('$'), 'subject has PO number, job, and total');
+  ok(mail.includes('name="_template"') && (mail.includes('\r\ntable\r\n') || mail.includes('\ntable\n')), 'table template');
+  ok(mail.includes('name="_captcha"') && mail.includes('false'), 'captcha disabled');
+  ok(['PO Number', 'Date/Time (CT)', 'Employee Name', 'Job / Customer Name', 'Job Address / #', 'PO Reference #', 'Notes', 'Line Items', 'Estimated Total'].every(f => mail.includes(`name="${f}"`)), 'structured PO fields present');
+  ok(mail.includes(`filename="${rid}-photo-1.jpg"`) && mail.includes(`filename="${rid}-signature.png"`), 'photo and signature attached');
   await shot(page, 'po_receipt.png');
-  await page.click('#receiptModal .btn');
+  await page.click('#receiptModal .btn.big');
   ok((await page.isHidden('#cartBar')), 'cart cleared after submit');
   // PO history
   await page.click('.bottom-nav [data-tab=office]'); await page.waitForSelector('.po');
-  await page.click('.po-head'); await page.click('.po.open [data-status=Reviewed]'); await page.waitForTimeout(300);
+  const filters = await page.$$eval('#statusFilter [data-s]', els => els.map(e => e.dataset.s).join(','));
+  ok(filters === ',Pending,Reviewed,Staging,Billed', 'status filters: ' + filters);
+  await page.click('.po-head');
+  const segs = await page.$$eval('.po.open .seg [data-status]', els => els.map(e => e.dataset.status).join(','));
+  ok(segs === 'Pending,Reviewed,Staging,Billed', 'status selector: ' + segs);
+  await page.click('.po.open [data-status=Reviewed]'); await page.waitForTimeout(200);
   ok((await page.textContent('.po .st')).includes('Reviewed'), 'status toggle -> Reviewed');
+  await page.click('.po.open [data-status=Staging]'); await page.waitForTimeout(200);
+  ok((await page.textContent('.po .st')).includes('Staging'), 'status toggle -> Staging');
   ok(await page.$$eval('.po.open .po-photos img', a => a.length) === 2, 'photo + signature saved & shown');
   await shot(page, 'po_history.png');
   const csv = await page.evaluate(() => fetch('/api/pos/export.csv').then(r => r.text()));

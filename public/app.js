@@ -14,6 +14,7 @@
   let poCache = [], poStatusFilter = '';
   const labelSel = new Set();
   const LS_POS = 'fx_pos';
+  const STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
   let serverMode = false;
 
   function readLocalPOs() {
@@ -353,6 +354,158 @@
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => sig.addEventListener(ev, () => drawing = false));
   $('#sigClear').onclick = () => { sctx.clearRect(0, 0, sig.width, sig.height); signed = false; };
 
+  // ---------- email billing (FormSubmit, works on GitHub Pages with no API key) ----------
+  const BILLING = 'billing@foxcretesupply.com';
+  const FORMSUBMIT = 'https://formsubmit.co/ajax/' + BILLING;
+  const MAX_ATTACH_BYTES = Math.floor(3.5 * 1024 * 1024);
+
+  function emailSubject(po) {
+    const money = po.hasUnpricedItems ? `${fmt(po.total)} + TBD` : fmt(po.total);
+    return `Foxcrete Supply PO Request ${po.id} — ${po.jobName} (${money})`;
+  }
+  function formatCT(iso) {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago',
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short',
+    }).format(new Date(iso));
+  }
+  function lineItemsText(po) {
+    return (po.items || []).map((it, i) => {
+      const name = [it.name, it.variation].filter(Boolean).join(' — ');
+      const sku = it.custom ? 'Custom' : (it.sku || '—');
+      const unit = it.price == null ? 'TBD' : fmt(it.price);
+      const line = it.lineTotal == null ? 'TBD' : fmt(it.lineTotal);
+      return `${i + 1}. SKU ${sku} | ${name} | Qty ${it.qty} | ${unit} | ${line}`;
+    }).join('\n');
+  }
+  function dataUrlToFile(dataUrl, filename) {
+    const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl || '');
+    if (!m) return null;
+    let type = m[1].toLowerCase();
+    if (type === 'image/jpg') type = 'image/jpeg';
+    const bin = atob(m[2].replace(/\s/g, ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
+    const name = /\.[a-z0-9]+$/i.test(filename) ? filename : `${filename}.${ext}`;
+    return new File([bytes], name, { type });
+  }
+  function collectAttachments(po) {
+    const wanted = [];
+    (po.photos || []).forEach((url, i) => {
+      const file = dataUrlToFile(url, `${po.id}-photo-${i + 1}`);
+      if (file) wanted.push(file);
+    });
+    const sig = dataUrlToFile(po.signature, `${po.id}-signature`);
+    if (sig) wanted.push(sig);
+    const files = [];
+    let used = 0;
+    for (const file of wanted) {
+      if (used + file.size > MAX_ATTACH_BYTES) continue;
+      files.push(file);
+      used += file.size;
+    }
+    return { files, omitted: files.length < wanted.length };
+  }
+  function buildMailForm(po, files, note) {
+    const fd = new FormData();
+    fd.append('_subject', emailSubject(po));
+    fd.append('_template', 'table');
+    fd.append('_captcha', 'false');
+    fd.append('PO Number', po.id || '');
+    fd.append('Date/Time (CT)', formatCT(po.createdAt));
+    fd.append('Employee Name', po.employeeName || '');
+    fd.append('Job / Customer Name', po.jobName || '');
+    fd.append('Job Address / #', po.jobAddress || '—');
+    fd.append('PO Reference #', po.poRef || '—');
+    fd.append('Notes', po.notes || '—');
+    fd.append('Line Items', lineItemsText(po) || '—');
+    fd.append('Estimated Total', po.hasUnpricedItems ? `${fmt(po.total)} (plus items marked Price TBD)` : fmt(po.total));
+    fd.append('Payment', 'No payment collected');
+    if (note) fd.append('Attachment Note', note);
+    for (const file of files) fd.append('attachment', file, file.name);
+    return fd;
+  }
+  async function postFormSubmit(formData) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetch(FORMSUBMIT, { method: 'POST', headers: { Accept: 'application/json' }, body: formData, signal: ctrl.signal });
+      let data = {};
+      const text = await res.text().catch(() => '');
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { message: text.slice(0, 300) }; }
+      const success = data.success === true || data.success === 'true';
+      const message = String(data.message || '');
+      return { ok: res.ok && success, activation: /activat/i.test(message), message };
+    } catch (e) {
+      return { ok: false, activation: false, message: e.name === 'AbortError' ? 'The email service timed out.' : (e.message || 'Network error') };
+    } finally { clearTimeout(timer); }
+  }
+  async function emailPO(po) {
+    const { files, omitted } = collectAttachments(po);
+    const sizeNote = omitted ? 'Some photos were left off to stay under the email size limit. They are still saved on this PO.' : '';
+    if (files.length) {
+      const withFiles = await postFormSubmit(buildMailForm(po, files, sizeNote));
+      if (withFiles.ok) return { state: 'sent', withFiles: true, omitted };
+      if (withFiles.activation) return { state: 'activation', message: withFiles.message };
+      const textOnly = await postFormSubmit(buildMailForm(po, [], 'Photo and signature files could not be attached. They are still saved on this PO.'));
+      if (textOnly.ok) return { state: 'sent', withFiles: false, omitted: true };
+      if (textOnly.activation) return { state: 'activation', message: textOnly.message };
+      return { state: 'failed', message: textOnly.message || withFiles.message };
+    }
+    const textOnly = await postFormSubmit(buildMailForm(po, [], sizeNote));
+    if (textOnly.ok) return { state: 'sent', withFiles: false, omitted };
+    if (textOnly.activation) return { state: 'activation', message: textOnly.message };
+    return { state: 'failed', message: textOnly.message };
+  }
+  function mailtoHref(po) {
+    const body = [
+      `PO Number: ${po.id}`,
+      `Date/Time (CT): ${formatCT(po.createdAt)}`,
+      `Employee Name: ${po.employeeName || ''}`,
+      `Job / Customer Name: ${po.jobName || ''}`,
+      `Job Address / #: ${po.jobAddress || ''}`,
+      `PO Reference #: ${po.poRef || ''}`,
+      `Notes: ${po.notes || ''}`,
+      '',
+      lineItemsText(po),
+      '',
+      `Estimated Total: ${fmt(po.total)}${po.hasUnpricedItems ? ' (plus Price TBD items)' : ''}`,
+      'No payment collected.',
+    ].join('\n');
+    return `mailto:${BILLING}?subject=${encodeURIComponent(emailSubject(po))}&body=${encodeURIComponent(body.slice(0, 1800))}`;
+  }
+  function paintEmailStatus(po, result) {
+    const el = $('#emailStatus');
+    if (!el) return;
+    if (result.state === 'sent') {
+      el.className = 'email-status ok';
+      const extra = result.withFiles && result.omitted
+        ? '<div class="email-sub">Some photos were left off to stay under the email size limit. They stay saved on this PO.</div>'
+        : (!result.withFiles && result.omitted
+          ? '<div class="email-sub">Sent without photo attachments. Photos and the signature stay saved on this PO.</div>'
+          : '');
+      el.innerHTML = `Emailed to ${esc(BILLING)}${extra}`;
+      return;
+    }
+    const warn = result.state === 'activation'
+      ? `FormSubmit still needs its one-time activation click in ${esc(BILLING)}. This PO is saved. After that click, use Retry Email, or send it from your mail app.`
+      : `This PO is saved, but the email to ${esc(BILLING)} did not send. ${esc(result.message || 'Check the connection and try again.')}`;
+    el.className = 'email-status warn';
+    el.innerHTML = `<div>${warn}</div>
+      <div class="email-actions">
+        <button type="button" class="btn btn-amber" id="retryEmail">Retry Email</button>
+        <a class="btn btn-ghost" id="openMail" href="${esc(mailtoHref(po))}">Open in Mail App</a>
+      </div>`;
+    $('#retryEmail').onclick = async () => {
+      const b = $('#retryEmail');
+      b.disabled = true; b.textContent = 'Sending…';
+      const next = await emailPO(po).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
+      paintEmailStatus(po, next);
+    };
+  }
+
   // ---------- submit ----------
   async function submitPO(e) {
     e.preventDefault();
@@ -364,7 +517,7 @@
     if (!data.jobName.trim()) missing.push('Job / Customer Name');
     if (missing.length) { err.textContent = 'Please fill in: ' + missing.join(', '); err.classList.remove('hidden'); return; }
     err.classList.add('hidden');
-    const btn = $('#submitPO'); btn.disabled = true; btn.textContent = 'Submitting…';
+    const btn = $('#submitPO'); btn.disabled = true; btn.textContent = 'Saving…';
     try {
       const body = { ...data, items: cart, photos, signature: signed ? sig.toDataURL('image/png') : null };
       let po;
@@ -380,19 +533,25 @@
       cart = []; saveCart(); ids.forEach(refreshCard);
       photos = []; renderPhotos(); sctx.clearRect(0, 0, sig.width, sig.height); signed = false;
       f.reset(); f.employeeName.value = data.employeeName;
-      close('cartDrawer'); showReceipt(po);
+      btn.textContent = 'Emailing billing…';
+      // Express stores photos as /uploads paths. Keep the compressed data URLs so the email and Retry can attach them.
+      const mailed = { ...po, photos: body.photos, signature: body.signature };
+      const emailResult = await emailPO(mailed).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
+      close('cartDrawer'); showReceipt(mailed, emailResult);
     } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
     finally { btn.disabled = false; btn.textContent = 'Submit Purchase Order Request'; }
   }
-  function showReceipt(po) {
+  function showReceipt(po, emailResult) {
     $('#receiptBody').innerHTML = `<div class="drawer-head"><div><h2>PO Request Submitted</h2><div class="no-pay">No Payment Collected</div></div><button class="icon-btn" data-close="receiptModal">✕</button></div>
       <div class="drawer-body">
         <div style="text-align:center;margin:6px 0 14px"><div style="font-size:44px">✅</div><div class="po-id" style="font-size:24px">${esc(po.id)}</div><span class="st st-${po.status}">${po.status}</span></div>
         <div class="po-sub"><b>${esc(po.employeeName)}</b> · ${esc(po.jobName)}${po.jobAddress ? ' · ' + esc(po.jobAddress) : ''}${po.poRef ? ' · Ref ' + esc(po.poRef) : ''}</div>
         <div class="po-sub">${new Date(po.createdAt).toLocaleString()}</div>
         ${poItemsTable(po)}
+        <div id="emailStatus"></div>
         <button class="btn btn-amber wide big" data-close="receiptModal" style="margin-top:14px">Done</button>
       </div>`;
+    paintEmailStatus(po, emailResult || { state: 'failed', message: 'Email did not send.' });
     open('receiptModal');
   }
 
@@ -428,7 +587,7 @@
         ${p.jobAddress ? `<div class="po-sub">Job: ${esc(p.jobAddress)}</div>` : ''}${p.poRef ? `<div class="po-sub">PO Ref: ${esc(p.poRef)}</div>` : ''}${p.notes ? `<div class="po-sub">Notes: ${esc(p.notes)}</div>` : ''}
         ${poItemsTable(p)}
         ${((p.photos && p.photos.length) || p.signature) ? `<div class="po-photos">${(p.photos || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="photo"></a>`).join('')}${p.signature ? `<img class="sig" src="${p.signature}" alt="signature">` : ''}</div>` : ''}
-        <div class="seg">${['Pending', 'Reviewed', 'Billed'].map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
+        <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
       </div></div>`).join('') : '<div class="empty">No purchase order requests yet.</div>';
   }
   async function setStatus(id, status) {
@@ -440,7 +599,7 @@
     } else {
       const list = readLocalPOs();
       po = list.find(p => p.id === id);
-      if (!po || !['Pending', 'Reviewed', 'Billed'].includes(status)) return toast('Update failed', true);
+      if (!po || !STATUSES.includes(status)) return toast('Update failed', true);
       po.status = status;
       po.updatedAt = new Date().toISOString();
       writeLocalPOs(list);
@@ -518,6 +677,6 @@
   if ('serviceWorker' in navigator && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs }; // test hook
+  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs, emailPO }; // test hook
   loadCatalog().catch(e => { $('#productList').innerHTML = `<div class="empty">Failed to load catalog: ${esc(e.message)}</div>`; });
 })();

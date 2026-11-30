@@ -8,13 +8,13 @@
 <meta name="apple-mobile-web-app-title" content="Foxcrete PO">
 <title>Foxcrete Supply — Purchase Order Request</title>
 <link rel="manifest" href="./manifest.json">
-<link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="./icons/icon-192.png">
+<link rel="icon" href="./favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
 <header class="topbar no-print">
-  <div class="brand"><img src="./icons/icon.svg" alt="" class="logo"><div><div class="brand-name">FOXCRETE SUPPLY</div><div class="brand-sub">Purchase Order Request</div></div></div>
+  <div class="brand"><img src="./icons/logo.png" alt="Foxcrete" class="logo-wordmark"><div class="brand-sub">Purchase Order Request</div></div>
   <button class="scan-btn" id="openScanner" aria-label="Scan barcode or QR">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
     <span>Scan</span>
@@ -48,7 +48,7 @@
     </div>
     <p id="modeNote" class="mode-note">Checking where purchase orders are saved…</p>
     <div class="status-filter" id="statusFilter">
-      <button data-s="" class="chip active">All</button><button data-s="Pending" class="chip">Pending</button><button data-s="Reviewed" class="chip">Reviewed</button><button data-s="Billed" class="chip">Billed</button>
+      <button data-s="" class="chip active">All</button><button data-s="Pending" class="chip">Pending</button><button data-s="Reviewed" class="chip">Reviewed</button><button data-s="Staging" class="chip">Staging</button><button data-s="Billed" class="chip">Billed</button>
     </div>
     <div id="poList"></div>
   </section>

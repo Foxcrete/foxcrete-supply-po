@@ -4,8 +4,9 @@ html,body{margin:0;background:var(--bg);color:var(--char);font:16px/1.4 system-u
 button,input,select,textarea{font:inherit}
 .hidden{display:none!important}
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;padding-top:calc(10px + env(safe-area-inset-top));background:var(--slate);color:#fff;border-bottom:4px solid var(--amber)}
-.brand{display:flex;align-items:center;gap:10px}.logo{width:38px;height:38px}
-.brand-name{font-weight:900;letter-spacing:.08em;font-size:17px}.brand-sub{font-size:12px;color:#fbbf24;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.brand{display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0}
+.logo-wordmark{display:block;height:48px;width:auto;max-width:min(228px,56vw);background:#f8fafc;border-radius:8px;padding:4px 8px;object-fit:contain;object-position:left center}
+.brand-sub{font-size:11px;color:#fbbf24;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
 .scan-btn{display:flex;align-items:center;gap:6px;background:var(--amber);color:var(--char);border:0;border-radius:12px;padding:10px 14px;font-weight:800;min-height:46px}
 main{padding:12px 12px 150px;max-width:900px;margin:0 auto}
 .tab{display:none}.tab.active{display:block}
@@ -66,6 +67,12 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .link{background:none;border:0;color:var(--blue);font-weight:700}
 .sig-pad{width:100%;height:150px;background:#fff;border:2px dashed var(--slate2);border-radius:12px;touch-action:none;margin:6px 0 14px}
 .error{background:#fee2e2;color:#991b1b;padding:10px;border-radius:10px;margin-bottom:10px;font-weight:600}
+.email-status{margin-top:12px;padding:10px 12px;border-radius:12px;font-weight:800;font-size:14px;line-height:1.35}
+.email-status.ok{background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0}
+.email-status.warn{background:#fff7ed;color:#9a3412;border:1px solid #fed7aa}
+.email-sub{font-weight:600;font-size:12.5px;margin-top:4px}
+.email-actions{display:flex;gap:8px;margin-top:10px}
+.email-actions .btn{flex:1;font-size:14px;min-height:44px;padding:8px 10px}
 .modal{align-items:center;justify-content:center;padding:12px}.modal-panel{background:var(--bg);width:100%;max-width:480px;border-radius:18px;overflow:hidden;max-height:94vh;overflow-y:auto}
 .modal-panel>form,.modal-panel>.scan-status{padding:0 16px}.modal-panel .stack{padding:4px 16px 18px}
 .reader{background:#000;min-height:260px;width:100%}
@@ -86,12 +93,12 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .po-id{font-weight:900;font-family:ui-monospace,Menlo,monospace}.po-sub{font-size:13px;color:var(--muted)}
 .po-total{font-weight:900;font-size:18px;text-align:right}
 .st{display:inline-block;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;margin-top:4px}
-.st-Pending{background:#fef3c7;color:#92400e}.st-Reviewed{background:#dbeafe;color:#1e40af}.st-Billed{background:#dcfce7;color:#166534}
+.st-Pending{background:#fef3c7;color:#92400e}.st-Reviewed{background:#dbeafe;color:#1e40af}.st-Staging{background:#ede9fe;color:#5b21b6}.st-Billed{background:#dcfce7;color:#166534}
 .po-body{border-top:1px solid var(--line);padding:12px;display:none}.po.open .po-body{display:block}
 .po-body table{width:100%;border-collapse:collapse;font-size:13px}.po-body td,.po-body th{padding:6px 4px;border-bottom:1px solid #eef0f2;text-align:left}.po-body td.r,.po-body th.r{text-align:right}
 .po-photos{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.po-photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .po-photos img.sig{width:180px;object-fit:contain;background:#fff}
-.seg{display:flex;gap:6px;margin-top:10px}.seg button{flex:1;min-height:44px;border-radius:10px;border:2px solid var(--line);background:#fff;font-weight:800}
+.seg{display:flex;gap:6px;margin-top:10px}.seg button{flex:1;min-height:44px;border-radius:10px;border:2px solid var(--line);background:#fff;font-weight:800;font-size:13px;padding:0 2px}
 .seg button.on{border-color:var(--slate);background:var(--slate);color:#fff}
 .empty{text-align:center;color:var(--muted);padding:40px 10px}
 .pick-list{max-height:330px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:12px}
