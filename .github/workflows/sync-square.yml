@@ -1,11 +1,13 @@
-# Refresh catalog.json from Square every 30 minutes and publish it to GitHub Pages.
+# Refresh catalog.json from Square twice a day and publish it to GitHub Pages.
+# GitHub cron is UTC. 10:30 and 18:30 UTC are 4:30 AM and 12:30 PM CST (UTC-6).
+# During CDT (UTC-5) the same schedule runs at 5:30 AM and 1:30 PM Central.
 # A push made with GITHUB_TOKEN does not start the push-triggered Pages workflow,
 # so this workflow deploys public/ itself after a catalog change.
 name: Sync Square catalog
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '30 10,18 * * *'
   workflow_dispatch:
 
 permissions:
