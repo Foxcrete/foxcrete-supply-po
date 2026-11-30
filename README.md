@@ -65,7 +65,7 @@ SQUARE_ACCESS_TOKEN=... npm run sync:square
 
 `npm run sync:square` writes the same `catalog.json` shape the app already reads, plus `public/catalog-meta.json` (`syncedAt`, `itemCount`, `inStockCount`, `locationName`). The storefront shows that time as “Stock synced … CT” when the file is present.
 
-GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/sync-square.yml) runs every 30 minutes and from the **Run workflow** button. Add `SQUARE_ACCESS_TOKEN` (and optionally `SQUARE_LOCATION_ID`) under **Settings → Secrets and variables → Actions**. If the token secret is missing, the run stops with a notice instead of failing. When the catalog changes, the workflow commits it to `main` and deploys `public/` to GitHub Pages in the same run, because a commit made with the default GitHub token does not start the push-triggered Pages workflow.
+GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/sync-square.yml) runs every 30 minutes from 7:30 AM through 5:00 PM Central Standard Time (13:30–23:00 UTC; during daylight time that is 8:30 AM through 6:00 PM Central) and from the **Run workflow** button. Add `SQUARE_ACCESS_TOKEN` (and optionally `SQUARE_LOCATION_ID`) under **Settings → Secrets and variables → Actions**. If the token secret is missing, the run stops with a notice instead of failing. When the catalog changes, the workflow commits it to `main` and deploys `public/` to GitHub Pages in the same run, because a commit made with the default GitHub token does not start the push-triggered Pages workflow.
 
 ## API (Express only)
 
