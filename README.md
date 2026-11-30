@@ -50,11 +50,22 @@ PO_WEBHOOK_URL=https://hooks.example.com/po npm start   # optional: POST each ne
 - `scripts/build_catalog.py` — Square CSV → both catalog files
 - `scripts/screenshots.js` — Express UI check + 390×844 screenshots (`npm run screenshots`)
 
-Rebuild the catalog (writes `data/catalog.json` and copies it to `public/catalog.json`):
+Rebuild the catalog from a Square CSV (writes `data/catalog.json` and copies it to `public/catalog.json`):
 
 ```bash
 npm run build:catalog -- path/to/catalog_clean_active.csv
 ```
+
+Or refresh it from the live Square account:
+
+```bash
+SQUARE_ACCESS_TOKEN=... npm run sync:square
+# optional: SQUARE_LOCATION_ID=...  (otherwise the location named "Foxcrete Supply" is used)
+```
+
+`npm run sync:square` writes the same `catalog.json` shape the app already reads, plus `public/catalog-meta.json` (`syncedAt`, `itemCount`, `inStockCount`, `locationName`). The storefront shows that time as “Stock synced … CT” when the file is present.
+
+GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/sync-square.yml) runs every 30 minutes and from the **Run workflow** button. Add `SQUARE_ACCESS_TOKEN` (and optionally `SQUARE_LOCATION_ID`) under **Settings → Secrets and variables → Actions**. If the token secret is missing, the run stops with a notice instead of failing. When the catalog changes, the workflow commits it to `main` and deploys `public/` to GitHub Pages in the same run, because a commit made with the default GitHub token does not start the push-triggered Pages workflow.
 
 ## API (Express only)
 

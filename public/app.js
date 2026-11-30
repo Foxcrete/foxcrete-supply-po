@@ -174,6 +174,33 @@
     $('#catFilter').insertAdjacentHTML('beforeend', opts);
     $('#labelCat').insertAdjacentHTML('beforeend', opts);
     applyFilter(); renderLabelPicker(); renderCart();
+    await loadSyncNote();
+  }
+  function formatSyncCT(iso) {
+    const when = new Date(iso);
+    if (Number.isNaN(when.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago',
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
+    }).formatToParts(when);
+    const get = (type) => (parts.find(part => part.type === type) || {}).value || '';
+    const stamp = `${get('month')} ${get('day')}, ${get('hour')}:${get('minute')} ${get('dayPeriod')}`.trim();
+    return stamp.replace(/\s+/g, ' ');
+  }
+  async function loadSyncNote() {
+    const el = $('#syncNote');
+    if (!el) return;
+    try {
+      const res = await fetch('./catalog-meta.json', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!res.ok) return;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) return;
+      const meta = await res.json();
+      const stamp = formatSyncCT(meta && meta.syncedAt);
+      if (!stamp) return;
+      el.textContent = `Stock synced ${stamp} CT`;
+      el.classList.remove('hidden');
+    } catch { /* no sync file yet, or the static host has no catalog-meta.json */ }
   }
   function lookupCode(raw) {
     let c = normCode(raw);
