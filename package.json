@@ -9,6 +9,8 @@
   "scripts": {
     "start": "node src/server.js",
     "build:catalog": "python3 scripts/build_catalog.py",
+    "sync:square": "node scripts/sync_square_catalog.mjs",
+    "test:square": "node --test scripts/sync_square_catalog.test.mjs",
     "screenshots": "node scripts/screenshots.js",
     "test:email": "node scripts/verify-email.js"
   },
