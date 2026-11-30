@@ -1,0 +1,107 @@
+// End-to-end UI check + mobile screenshots (390x844). Usage: node scripts/screenshots.js [baseUrl]
+const { chromium } = require('playwright-core');
+const path = require('path');
+const BASE = process.argv[2] || 'http://127.0.0.1:3456';
+const OUT = path.join(__dirname, '..', 'previews');
+const shot = async (page, name) => { await page.evaluate(() => { const t = document.getElementById('toast'); t.className = 'toast'; }); await page.waitForTimeout(250); await page.screenshot({ path: path.join(OUT, name) }); };
+const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process.exitCode = 1; };
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  await page.goto(BASE); await page.waitForSelector('.card');
+  ok((await page.textContent('#resultCount')).includes('1,756'), 'catalog loaded 1,756 items');
+  ok((await page.textContent('#modeNote')).includes('Shared server'), 'shared-server mode note');
+  ok(await page.evaluate(() => !!window.Html5Qrcode && typeof qrcode === 'function'), 'scanner + QR libs loaded');
+  // search by name
+  await page.fill('#search', 'trowel'); await page.waitForTimeout(300);
+  const n = await page.textContent('#resultCount'); ok(!n.startsWith('0 '), 'name search "trowel": ' + n);
+  // search by SKU
+  await page.fill('#search', 'T656008'); await page.waitForTimeout(300);
+  ok((await page.textContent('.card .name')).includes('Sledge'), 'SKU search T656008 -> Sledge Hammer');
+  // GTIN search
+  await page.fill('#search', '048796220301'); await page.waitForTimeout(300);
+  ok((await page.textContent('.card .name')).includes('Deck Scrub'), 'GTIN search -> Deck Scrub');
+  // in-stock toggle + category
+  await page.fill('#search', ''); await page.check('#inStock'); await page.waitForTimeout(300);
+  ok((await page.textContent('#resultCount')).startsWith('1,040'), 'in-stock filter: ' + await page.textContent('#resultCount'));
+  await page.selectOption('#catFilter', 'Concrete Tools'); await page.waitForTimeout(200);
+  console.log('     category+stock:', await page.textContent('#resultCount'));
+  await page.selectOption('#catFilter', ''); await page.uncheck('#inStock'); await page.waitForTimeout(200);
+  // add to cart via button + qty
+  await page.click('.card .add-btn'); await page.click('.card .qty [data-act=inc]');
+  ok((await page.inputValue('.card .qty input')) === '2', 'Add to Cart + qty increment');
+  // scanner modal: manual SKU + GTIN (UPC-A in EAN-13 form w/ leading zero stripped)
+  await page.click('#openScanner2'); await page.waitForTimeout(1200);
+  await page.fill('#manualCode', 'T656008'); await page.click('#manualForm button');
+  ok((await page.textContent('#scanStatus')).includes('Sledge'), 'scanner manual SKU match: ' + await page.textContent('#scanStatus'));
+  await page.fill('#manualCode', '0035965331920'); await page.click('#manualForm button');
+  ok((await page.textContent('#scanStatus')).includes('Handle'), 'scanner manual EAN-13 -> GTIN match');
+  await page.fill('#manualCode', 'NOPE123'); await page.click('#manualForm button');
+  ok((await page.textContent('#scanStatus')).includes('No item'), 'unknown code handled');
+  await shot(page, 'scanner.png');
+  await page.click('[data-close=scannerModal]');
+  // custom item
+  await page.click('#addCustom'); await page.fill('#customForm [name=name]', '2x4 Form Boards (yard)'); await page.fill('#customForm [name=qty]', '10'); await page.click('#customForm button');
+  // storefront screenshot
+  await page.fill('#search', ''); await page.check('#inStock'); await page.waitForTimeout(400);
+  await shot(page, 'storefront.png'); await page.uncheck('#inStock');
+  const totals = await page.evaluate(() => window.FX.cart());
+  const expect = totals.reduce((s, l) => s + (l.price || 0) * l.qty, 0);
+  ok((await page.textContent('#cartTotal')) === '$' + expect.toLocaleString('en-US', { minimumFractionDigits: 2 }), `cart total ${await page.textContent('#cartTotal')} (${totals.length} lines)`);
+  // checkout
+  await page.click('#openCart'); await page.waitForTimeout(300);
+  await page.click('#submitPO');
+  ok(!(await page.isHidden('#formError')), 'required-field validation shown');
+  await page.fill('[name=employeeName]', 'TEST — Demo Employee'); await page.fill('[name=jobName]', 'TEST — Smith Patio'); await page.fill('[name=jobAddress]', 'Job #1042'); await page.fill('[name=poRef]', 'REF-TEST'); await page.fill('[name=notes]', 'Verification test PO');
+  // photo upload (use app icon png)
+  await page.setInputFiles('#photoInput', path.join(__dirname, '..', 'public', 'icons', 'icon-512.png')); await page.waitForTimeout(500);
+  ok(await page.$$eval('#photoPreview img', a => a.length) === 1, 'photo resized + previewed');
+  // signature
+  const box = await (await page.$('#sigPad')).boundingBox(); await page.locator('#sigPad').scrollIntoViewIfNeeded();
+  const b2 = await (await page.$('#sigPad')).boundingBox();
+  await page.mouse.move(b2.x + 20, b2.y + 100); await page.mouse.down();
+  for (let i = 0; i < 30; i++) await page.mouse.move(b2.x + 20 + i * 9, b2.y + 100 - Math.sin(i / 3) * 40);
+  await page.mouse.up();
+  await page.evaluate(() => document.querySelector('.drawer-body').scrollTop = 0);
+  await shot(page, 'cart_checkout.png');
+  await page.click('#submitPO'); await page.waitForSelector('#receiptModal.open');
+  const rid = await page.textContent('#receiptModal .po-id'); ok(/^PO-\d{8}-\d{3}$/.test(rid), 'receipt shown: ' + rid);
+  await shot(page, 'po_receipt.png');
+  await page.click('#receiptModal .btn');
+  ok((await page.isHidden('#cartBar')), 'cart cleared after submit');
+  // PO history
+  await page.click('.bottom-nav [data-tab=office]'); await page.waitForSelector('.po');
+  await page.click('.po-head'); await page.click('.po.open [data-status=Reviewed]'); await page.waitForTimeout(300);
+  ok((await page.textContent('.po .st')).includes('Reviewed'), 'status toggle -> Reviewed');
+  ok(await page.$$eval('.po.open .po-photos img', a => a.length) === 2, 'photo + signature saved & shown');
+  await shot(page, 'po_history.png');
+  const csv = await page.evaluate(() => fetch('/api/pos/export.csv').then(r => r.text()));
+  ok(csv.includes(rid) && csv.includes('2x4 Form Boards'), 'CSV export contains PO lines');
+  // labels
+  await page.click('.bottom-nav [data-tab=labels]');
+  await page.selectOption('#labelCat', 'Trowel'); await page.waitForTimeout(300);
+  const picks = await page.$$('#labelPickList input'); for (const p of picks.slice(0, 8)) await p.check();
+  await page.waitForTimeout(200);
+  ok(await page.$$eval('#labelSheet .label svg', a => a.length) === 8, '8 QR labels generated');
+  // decode a generated QR with html5-qrcode to prove scannability
+  const decoded = await page.evaluate(async () => {
+    const svg = document.querySelector('#labelSheet .label svg').outerHTML;
+    const img = new Image(); img.src = 'data:image/svg+xml;base64,' + btoa(svg); await img.decode();
+    const c = document.createElement('canvas'); c.width = c.height = 400; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 400, 400); x.drawImage(img, 20, 20, 360, 360);
+    const blob = await new Promise(r => c.toBlob(r)); const f = new File([blob], 'q.png', { type: 'image/png' });
+    const d = document.createElement('div'); d.id = 'qrtest'; d.style.display = 'none'; document.body.appendChild(d);
+    const s = new Html5Qrcode('qrtest'); return await s.scanFile(f, false);
+  }).catch(e => 'ERR ' + e.message);
+  const sku1 = await page.textContent('#labelSheet .lsku');
+  ok(sku1.includes(decoded), `QR decodes to SKU "${decoded}" (${sku1})`);
+  await page.evaluate(() => document.querySelector('.preview-title').scrollIntoView());
+  await page.evaluate(() => window.scrollBy(0, -150));
+  await shot(page, 'qr_labels.png');
+  await page.emulateMedia({ media: 'print' });
+  await page.pdf({ path: path.join(OUT, 'qr_labels_print.pdf'), format: 'Letter', printBackground: true }).catch(() => {});
+  ok(errors.length === 0, 'no JS errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  console.log('TEST_PO=' + rid);
+  await browser.close();
+})();

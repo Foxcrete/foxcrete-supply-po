@@ -1,0 +1,26 @@
+{
+  "name": "foxcrete-supply-po-app",
+  "version": "1.0.0",
+  "description": "Foxcrete Supply purchase order requests — GitHub Pages static app and Express API.",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "build:catalog": "python3 scripts/build_catalog.py",
+    "screenshots": "node scripts/screenshots.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^5.3.0",
+    "html5-qrcode": "^2.3.8",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+data/pos.json
+data/uploads/
+logs/
+previews/
+__pycache__/
+*.pyc
