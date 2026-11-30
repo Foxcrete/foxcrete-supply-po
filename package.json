@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node src/server.js",
     "build:catalog": "python3 scripts/build_catalog.py",
-    "screenshots": "node scripts/screenshots.js"
+    "screenshots": "node scripts/screenshots.js",
+    "test:email": "node scripts/verify-email.js"
   },
   "keywords": [],
   "author": "",

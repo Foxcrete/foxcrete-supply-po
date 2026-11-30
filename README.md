@@ -21,6 +21,8 @@ Assets use relative URLs (`./styles.css`, `./app.js`, `./catalog.json`, …) so 
 
 On Pages there is no shared API. The app tries `/api/catalog`, and when that is missing or not JSON it loads `./catalog.json` and keeps PO Requests on the device. **Export CSV** downloads a file built in the browser. Requests are not visible on another phone or to the office.
 
+Every submit, on Pages and on the Express server, also emails `billing@foxcretesupply.com` through [FormSubmit](https://formsubmit.co/ajax/billing@foxcretesupply.com) (no API key). The message is a table with the PO number, Central Time stamp, crew and job fields, line items, and total, plus the material photos and signature when they fit. If the attachment request fails, the app sends the same PO as text so the email is not dropped. The receipt says when billing was emailed. If the network fails, or FormSubmit still needs its one-time activation click in that inbox, the receipt shows **Retry Email** and **Open in Mail App**. The PO is still saved locally or on the server either way.
+
 Phone cameras need **HTTPS** (GitHub Pages provides it) or `localhost`. Manual SKU / barcode entry works anywhere.
 
 ## Shared server (office)
@@ -57,7 +59,7 @@ npm run build:catalog -- path/to/catalog_clean_active.csv
 ## API (Express only)
 
 - `GET /api/catalog` and `GET /catalog.json`
-- `GET /api/pos` · `POST /api/pos` · `PATCH /api/pos/:id` `{status: Pending|Reviewed|Billed}`
+- `GET /api/pos` · `POST /api/pos` · `PATCH /api/pos/:id` `{status: Pending|Reviewed|Staging|Billed}`
 - `GET /api/pos/export.csv` — one row per line item, for QuickBooks / accounting
 
 ## Notes
