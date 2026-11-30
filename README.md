@@ -1,2 +1,67 @@
-# foxcrete-supply-po
-Foxcrete Supply Internal PO 
+# Foxcrete Supply — Purchase Order Request
+
+Shopping-cart ordering for crews. **No payment is collected.** Submitting creates a PO Request (`PO-YYYYMMDD-NNN`).
+
+The same `public/` app runs two ways:
+
+| Mode | Where | Catalog | Saved POs |
+| --- | --- | --- | --- |
+| **This device only** | GitHub Pages (`https://foxcrete.github.io/foxcrete-supply-po/`) | `./catalog.json` | This browser's `localStorage` (photos, signature, line items, totals, status) |
+| **Shared server** | Node/Express (`npm start`, Render, Railway) | `GET /api/catalog` | `data/pos.json` on the server, shared by the crew |
+
+PO History shows which mode is active.
+
+## GitHub Pages (phone testing)
+
+Assets use relative URLs (`./styles.css`, `./app.js`, `./catalog.json`, …) so the site works under `/foxcrete-supply-po/`.
+
+1. Merge this project to `main`.
+2. On GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. The workflow [`.github/workflows/pages.yml`](.github/workflows/pages.yml) publishes the `public/` folder. The site is [https://foxcrete.github.io/foxcrete-supply-po/](https://foxcrete.github.io/foxcrete-supply-po/).
+
+On Pages there is no shared API. The app tries `/api/catalog`, and when that is missing or not JSON it loads `./catalog.json` and keeps PO Requests on the device. **Export CSV** downloads a file built in the browser. Requests are not visible on another phone or to the office.
+
+Phone cameras need **HTTPS** (GitHub Pages provides it) or `localhost`. Manual SKU / barcode entry works anywhere.
+
+## Shared server (office)
+
+```bash
+npm install
+npm start            # http://localhost:3456   (PORT=xxxx to change)
+PO_WEBHOOK_URL=https://hooks.example.com/po npm start   # optional: POST each new PO as JSON
+```
+
+`npm start` listens on `0.0.0.0` and `PORT` (default `3456`), which is what Render and Railway set.
+
+### Render
+
+[`render.yaml`](render.yaml) is a Blueprint for the shared-backend app. In the Render dashboard: **New → Blueprint**, point it at this repo, and deploy. Set `PO_WEBHOOK_URL` only if you want a webhook. Render's disk is ephemeral unless you add one, so `data/pos.json` and uploaded photos reset on a new deploy. The catalog itself ships in the repo.
+
+## Layout
+
+- `src/server.js` — Express server + API. Creates `data/pos.json` as `[]` if it is missing.
+- `public/` — PWA (`index.html`, `app.js`, `styles.css`, `manifest.json`, `sw.js`, `catalog.json`, `icons/`, `vendor/`)
+- `data/catalog.json` — 1,756 active Square items (source for the API)
+- `public/catalog.json` — same file, for static hosting
+- `data/pos.json` — submitted PO Requests (gitignored; created at runtime)
+- `data/uploads/` — photos and signatures on the server (gitignored)
+- `scripts/build_catalog.py` — Square CSV → both catalog files
+- `scripts/screenshots.js` — Express UI check + 390×844 screenshots (`npm run screenshots`)
+
+Rebuild the catalog (writes `data/catalog.json` and copies it to `public/catalog.json`):
+
+```bash
+npm run build:catalog -- path/to/catalog_clean_active.csv
+```
+
+## API (Express only)
+
+- `GET /api/catalog` and `GET /catalog.json`
+- `GET /api/pos` · `POST /api/pos` · `PATCH /api/pos/:id` `{status: Pending|Reviewed|Billed}`
+- `GET /api/pos/export.csv` — one row per line item, for QuickBooks / accounting
+
+## Notes
+
+- Shelf QR labels encode the plain SKU. Product UPC/EAN barcodes match the `GTIN` field (leading zeros ignored).
+- Items with no price in Square show as "Price TBD" and are excluded from totals so the office can price them.
+- The service worker uses paths relative to `sw.js` and does not intercept camera access (`getUserMedia`) or `/api/` and `/uploads/` requests. It is not registered on `localhost` / `127.0.0.1`, so local testing always loads the current files.

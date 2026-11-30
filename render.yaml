@@ -1,0 +1,14 @@
+# Shared-backend deploy (Express). GitHub Pages only publishes public/ and does not use this file.
+# Dashboard: New → Blueprint, then connect this repo.
+services:
+  - type: web
+    name: foxcrete-supply-po
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/catalog
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: PO_WEBHOOK_URL
+        sync: false
