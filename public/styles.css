@@ -94,6 +94,9 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .mode-note{display:block;font-size:12.5px;font-weight:700;line-height:1.35;padding:8px 12px;border-radius:12px;margin:0 0 10px;background:#f8fafc;color:var(--muted);border:1px solid var(--line)}
 .mode-note.local{background:#fff7ed;color:#9a3412;border-color:#fed7aa}
 .mode-note.server{background:#ecfdf5;color:#065f46;border-color:#a7f3d0}
+.sheet-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px}
+.sheet-bar .mode-note{margin:0;flex:1}
+.sheet-bar .btn{flex:0 0 auto;min-height:40px;padding:8px 12px;font-size:14px}
 .status-filter{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .chip{border:2px solid var(--navy);background:#fff;color:var(--navy);border-radius:999px;padding:8px 14px;font-weight:700;min-height:40px}.chip.active{background:var(--navy);color:#fff}
 .po{background:#fff;border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;overflow:hidden}

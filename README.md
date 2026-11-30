@@ -67,6 +67,16 @@ SQUARE_ACCESS_TOKEN=... npm run sync:square
 
 GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/sync-square.yml) runs every 30 minutes from 7:30 AM through 5:00 PM Central Standard Time (13:30–23:00 UTC; during daylight time that is 8:30 AM through 6:00 PM Central) and from the **Run workflow** button. Add `SQUARE_ACCESS_TOKEN` (and optionally `SQUARE_LOCATION_ID`) under **Settings → Secrets and variables → Actions**. If the token secret is missing, the run stops with a notice instead of failing. When the catalog changes, the workflow commits it to `main` and deploys `public/` to GitHub Pages in the same run, because a commit made with the default GitHub token does not start the push-triggered Pages workflow.
 
+## Google Sheet backup
+
+`scripts/google-apps-script.gs` is ready to paste into **Foxcrete Admin Sheet Master** (`1JNgf_swcv5gWQY5OQpfcSdqAbn7NukDdIC8bg9sSxK8`), tab **PURCHASE ORDER**.
+
+1. Open the spreadsheet → **Extensions → Apps Script**, replace the sample code with that file, and save.
+2. **Deploy → New deployment → Web app**. Execute as **Me**. Who has access: **Anyone**.
+3. Copy the `/exec` URL into `public/sheets-config.json` as `webAppUrl`.
+
+Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Synced with Google Sheet**, and status changes post back so every phone stays in sync. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh.
+
 ## API (Express only)
 
 - `GET /api/catalog` and `GET /catalog.json`

@@ -1,7 +1,7 @@
 // App-shell cache. Paths are relative to this file so GitHub Pages
 // (/foxcrete-supply-po/) and the Express server (/) both work.
 // Camera access uses getUserMedia and is never intercepted here.
-const CACHE = 'foxcrete-po-v4';
+const CACHE = 'foxcrete-po-v5';
 const SHELL = [
   './index.html',
   './styles.css',
@@ -39,6 +39,11 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   // API and uploaded photos stay on the network (Express). Do not cache them.
   if (url.pathname.includes('/api/') || url.pathname.includes('/uploads/')) return;
+  // The sheet URL is configured after deploy. Always read the live file.
+  if (url.pathname.endsWith('/sheets-config.json')) {
+    event.respondWith(fetch(req, { cache: 'no-store' }));
+    return;
+  }
 
   event.respondWith((async () => {
     try {
