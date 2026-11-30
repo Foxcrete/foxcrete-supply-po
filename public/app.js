@@ -285,35 +285,45 @@
   const normCode = (c) => String(c || '').trim().toUpperCase();
   const stripZeros = (c) => c.replace(/^0+/, '');
   async function loadCatalog() {
+    const data = await fetchCatalogData();
+    showModeNote();
+    installCatalog(data);
+    await loadSyncNote();
+    pullSharedPins().catch(() => {});
+  }
+  async function fetchCatalogData() {
     let data = null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4000);
     try {
-      const res = await fetch('/api/catalog', { headers: { Accept: 'application/json' }, signal: ctrl.signal });
+      const res = await fetch('/api/catalog', { headers: { Accept: 'application/json' }, cache: 'no-store', signal: ctrl.signal });
       data = await parseCatalog(res);
     } catch { data = null; }
     finally { clearTimeout(timer); }
-    if (data) {
-      serverMode = true;
-    } else {
-      serverMode = false;
-      const res = await fetch('./catalog.json', { headers: { Accept: 'application/json' } });
-      data = await parseCatalog(res);
-      if (!data) throw new Error('catalog unavailable');
-    }
-    showModeNote();
-    CATALOG = data.items;
+    if (data) { serverMode = true; return data; }
+    serverMode = false;
+    const res = await fetch('./catalog.json', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    data = await parseCatalog(res);
+    if (!data) throw new Error('catalog unavailable');
+    return data;
+  }
+  function installCatalog(data) {
+    const keepCat = $('#catFilter') ? $('#catFilter').value : '';
+    const keepLabel = $('#labelCat') ? $('#labelCat').value : '';
+    CATALOG = data.items || [];
+    byId.clear(); skuIdx.clear(); gtinIdx.clear();
     for (const it of CATALOG) {
       it._q = [it.name, it.variation, it.sku, it.gtin, it.vendor, it.category].join(' ').toLowerCase();
       byId.set(it.id, it);
       if (it.sku) skuIdx.set(normCode(it.sku), it);
       if (it.gtin) gtinIdx.set(stripZeros(normCode(it.gtin)), it);
     }
-    const opts = data.categories.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${c.count})</option>`).join('');
-    $('#catFilter').insertAdjacentHTML('beforeend', opts);
-    $('#labelCat').insertAdjacentHTML('beforeend', opts);
+    const opts = `<option value="">All categories</option>` + (data.categories || []).map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${c.count})</option>`).join('');
+    if ($('#catFilter')) $('#catFilter').innerHTML = opts;
+    if ($('#labelCat')) $('#labelCat').innerHTML = opts;
+    if ($('#catFilter') && [...$('#catFilter').options].some(o => o.value === keepCat)) $('#catFilter').value = keepCat;
+    if ($('#labelCat') && [...$('#labelCat').options].some(o => o.value === keepLabel)) $('#labelCat').value = keepLabel;
     applyFilter(); renderLabelPicker(); renderCart();
-    await loadSyncNote();
   }
   function formatSyncCT(iso) {
     const when = new Date(iso);
@@ -356,6 +366,66 @@
   function pinKey(it) { const sku = String(it && it.sku || '').trim(); return sku || (it && it.id) || ''; }
   function isPinned(it) { return pins.has(pinKey(it)); }
   function savePins() { localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); }
+  function replacePins(list) {
+    const next = [];
+    const seen = new Set();
+    for (const item of Array.isArray(list) ? list : []) {
+      const key = String(item || '').trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      next.push(key);
+    }
+    pins = new Set(next);
+    savePins();
+    applyFilter();
+  }
+  let pinPushGen = 0;
+  async function fetchSharedPins() {
+    const url = await loadSheetConfig();
+    if (!url) return null;
+    const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}type=pins`, { cache: 'no-store' });
+    const text = await res.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch { return null; }
+    if (!res.ok || !data || data.ok !== true || !Array.isArray(data.pinned)) return null;
+    return data;
+  }
+  async function pullSharedPins() {
+    const data = await fetchSharedPins();
+    if (!data) return false;
+    replacePins(data.pinned);
+    return true;
+  }
+  async function pushPins() {
+    const gen = ++pinPushGen;
+    const snapshot = [...pins];
+    const result = await postSheet({ action: 'set_pins', pinned: snapshot });
+    if (gen !== pinPushGen || result.skipped) return;
+    if (!result.ok) toast('Sync unsuccessful', true);
+  }
+  function setCatalogSyncStatus(ok) {
+    const el = $('#catalogSyncStatus');
+    if (!el) return;
+    el.classList.remove('hidden');
+    el.className = 'sync-note ' + (ok ? 'ok' : 'bad');
+    el.textContent = ok ? syncUpdatedText() : 'Sync unsuccessful';
+  }
+  async function syncCatalogNow() {
+    const btn = $('#catalogSync');
+    if (btn) btn.disabled = true;
+    const status = $('#catalogSyncStatus');
+    if (status) { status.classList.remove('hidden'); status.className = 'sync-note'; status.textContent = 'Syncing…'; }
+    let ok = false;
+    try {
+      const url = await loadSheetConfig();
+      if (url) ok = await pullSharedPins();
+      else ok = true;
+      try { installCatalog(await fetchCatalogData()); } catch { if (!url) ok = false; }
+      try { await loadSyncNote(); } catch {}
+    } catch { ok = false; }
+    setCatalogSyncStatus(ok);
+    if (btn) btn.disabled = false;
+  }
   function togglePin(it) {
     const key = pinKey(it);
     if (!key) return;
@@ -363,6 +433,7 @@
     savePins();
     applyFilter();
     toast(pins.has(key) ? `Pinned ${it.name}` : `Unpinned ${it.name}`);
+    pushPins();
   }
   function matches(it, terms, cat, stock) {
     if (cat && it.category !== cat) return false;
@@ -947,6 +1018,7 @@
   $('#cartItems').addEventListener('change', qtyInput);
   $('#openCart').onclick = openCart;
   $('#openScanner').onclick = startScanner; $('#openScanner2').onclick = startScanner;
+  $('#catalogSync').onclick = () => syncCatalogNow();
   $('#manualForm').onsubmit = e => { e.preventDefault(); const v = $('#manualCode').value.trim(); if (v) { lastCode = ''; handleCode(v, 'manual'); $('#manualCode').value = ''; } };
   $('#addCustom').onclick = () => { $('#customForm').reset(); open('customModal'); };
   $('#customForm').onsubmit = e => {

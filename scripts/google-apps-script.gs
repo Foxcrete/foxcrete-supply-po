@@ -11,6 +11,11 @@
  *   Execute as: Me
  *   Who has access: Anyone
  * Copy the /exec URL into public/sheets-config.json as webAppUrl.
+ * To update this script later without changing the URL:
+ *   Deploy → Manage deployments → pencil → Version: New version → Deploy.
+ *
+ * Shared catalog pins live in Script Properties (FOXCRETE_PINNED_ITEMS),
+ * not in a sheet tab.
  *
  * The browser posts JSON with Content-Type: text/plain so the request
  * is a simple CORS request (no preflight). Photos and signatures are
@@ -36,13 +41,18 @@ var HEADERS = [
 ];
 var STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
 var CELL_LIMIT = 45000;
+var PIN_PROP = 'FOXCRETE_PINNED_ITEMS';
+var PIN_TIME_PROP = 'FOXCRETE_PINNED_UPDATED_AT';
 
-function doGet() {
+function doGet(e) {
   try {
+    var type = e && e.parameter ? String(e.parameter.type || '') : '';
+    var pins = readPins_();
+    if (type === 'pins') return json_({ ok: true, pinned: pins.pinned, updatedAt: pins.updatedAt });
     var orders = readOrders_().sort(function (a, b) {
       return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
     });
-    return json_({ ok: true, orders: orders });
+    return json_({ ok: true, orders: orders, pinned: pins.pinned, pinnedUpdatedAt: pins.updatedAt });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
   }
@@ -62,12 +72,46 @@ function doPost(e) {
     if (action === 'create') return createOrder_(body.order || body.po || {});
     if (action === 'status') return updateStatus_(body.id, body.status);
     if (action === 'email_status') return updateEmailStatus_(body.id, body.emailStatus);
+    if (action === 'set_pins') return setPins_(body.pinned);
     return json_({ ok: false, error: 'Unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
   } finally {
     lock.releaseLock();
   }
+}
+
+function readPins_() {
+  var props = PropertiesService.getScriptProperties();
+  var raw = props.getProperty(PIN_PROP) || '[]';
+  var updatedAt = props.getProperty(PIN_TIME_PROP) || '';
+  var pinned = [];
+  try { pinned = JSON.parse(raw); } catch (err) { pinned = []; }
+  return { pinned: cleanPins_(pinned), updatedAt: updatedAt };
+}
+
+function setPins_(list) {
+  var pinned = cleanPins_(list);
+  var updatedAt = new Date().toISOString();
+  var values = {};
+  values[PIN_PROP] = JSON.stringify(pinned);
+  values[PIN_TIME_PROP] = updatedAt;
+  PropertiesService.getScriptProperties().setProperties(values);
+  return json_({ ok: true, pinned: pinned, updatedAt: updatedAt });
+}
+
+function cleanPins_(list) {
+  var seen = {};
+  var out = [];
+  if (!Array.isArray(list)) return out;
+  for (var i = 0; i < list.length; i++) {
+    var key = String(list[i] == null ? '' : list[i]).trim();
+    if (!key || seen[key]) continue;
+    seen[key] = true;
+    out.push(key.slice(0, 120));
+    if (out.length >= 500) break;
+  }
+  return out;
 }
 
 function createOrder_(order) {
