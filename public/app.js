@@ -350,6 +350,20 @@
     return skuIdx.get(c) || gtinIdx.get(stripZeros(c)) || (/^\d+$/.test(c) && skuIdx.get(stripZeros(c))) || null;
   }
 
+  const PIN_KEY = 'fx_pins';
+  let pins = new Set();
+  try { pins = new Set(JSON.parse(localStorage.getItem(PIN_KEY) || '[]')); } catch { pins = new Set(); }
+  function pinKey(it) { const sku = String(it && it.sku || '').trim(); return sku || (it && it.id) || ''; }
+  function isPinned(it) { return pins.has(pinKey(it)); }
+  function savePins() { localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); }
+  function togglePin(it) {
+    const key = pinKey(it);
+    if (!key) return;
+    if (pins.has(key)) pins.delete(key); else pins.add(key);
+    savePins();
+    applyFilter();
+    toast(pins.has(key) ? `Pinned ${it.name}` : `Unpinned ${it.name}`);
+  }
   function matches(it, terms, cat, stock) {
     if (cat && it.category !== cat) return false;
     if (stock && !(it.qty > 0)) return false;
@@ -359,11 +373,14 @@
     const q = $('#search').value.trim().toLowerCase();
     const terms = q.split(/\s+/).filter(Boolean);
     const cat = $('#catFilter').value, stock = $('#inStock').checked;
-    // exact code hit floats to top
+    // exact code hit floats to the top of its group; pinned matches stay first
     const exact = q ? lookupCode(q) : null;
     filtered = CATALOG.filter(it => matches(it, terms, cat, stock));
     if (exact && !filtered.includes(exact)) filtered.unshift(exact);
     else if (exact) filtered = [exact, ...filtered.filter(i => i !== exact)];
+    const pinned = [], rest = [];
+    for (const it of filtered) (isPinned(it) ? pinned : rest).push(it);
+    filtered = pinned.concat(rest);
     shown = PAGE; renderProducts();
   }
   function stockBadge(it) {
@@ -371,12 +388,18 @@
     return it.qty > 0 ? `<span class="stock">${it.qty} in stock</span>` : '<span class="stock out">Out of stock</span>';
   }
   function cartQty(id) { const l = cart.find(c => c.id === id); return l ? l.qty : 0; }
+  function pinButton(it) {
+    const on = isPinned(it);
+    return `<button type="button" class="pin-btn${on ? ' on' : ''}" data-pin="${esc(it.id)}" aria-pressed="${on ? 'true' : 'false'}" aria-label="${on ? 'Unpin' : 'Pin'} ${esc(it.name)}">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 3.5h6l-1.1 6.2 3.1 2.3H7l3.1-2.3L9 3.5z" class="pin-head-shape"/><path d="M12 12v8.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>`;
+  }
   function cardHTML(it) {
     const q = cartQty(it.id);
     const ctl = q ? `<div class="qty" data-id="${it.id}"><button data-act="dec" aria-label="Decrease">−</button><input value="${q}" inputmode="numeric" data-act="set" aria-label="Quantity"><button data-act="inc" aria-label="Increase">+</button></div>`
                   : `<button class="add-btn" data-act="add" data-id="${it.id}">Add to Cart</button>`;
-    return `<div class="card" data-card="${it.id}">
-      <div class="cat">${esc(it.category)}</div>
+    return `<div class="card${isPinned(it) ? ' pinned' : ''}" data-card="${it.id}">
+      <div class="card-top"><div class="cat">${esc(it.category)}</div>${pinButton(it)}</div>
       <div class="name">${esc(it.name)}</div>
       ${it.variation ? `<div class="var">${esc(it.variation)}</div>` : ''}
       <div class="meta"><span>SKU <b>${esc(it.sku || '—')}</b></span>${it.gtin ? `<span>UPC <b>${esc(it.gtin)}</b></span>` : ''}${it.vendor ? `<span>${esc(it.vendor)}</span>` : ''}</div>
@@ -385,8 +408,20 @@
   }
   function renderProducts() {
     const list = filtered.slice(0, shown);
-    $('#productList').innerHTML = list.length ? list.map(cardHTML).join('') : '<div class="empty">No items match. Try another search or add a custom item.</div>';
-    $('#resultCount').textContent = `${filtered.length.toLocaleString()} of ${CATALOG.length.toLocaleString()} items`;
+    let html = '';
+    if (!list.length) html = '<div class="empty">No items match. Try another search or add a custom item.</div>';
+    else {
+      let markedRest = false;
+      list.forEach((it, i) => {
+        const pinned = isPinned(it);
+        if (i === 0 && pinned) html += '<div class="pin-head">Pinned</div>';
+        if (!pinned && !markedRest && list.some(isPinned)) { html += '<div class="pin-head quiet">All items</div>'; markedRest = true; }
+        html += cardHTML(it);
+      });
+    }
+    $('#productList').innerHTML = html;
+    const pinCount = filtered.filter(isPinned).length;
+    $('#resultCount').textContent = `${filtered.length.toLocaleString()} of ${CATALOG.length.toLocaleString()} items${pinCount ? ` · ${pinCount} pinned` : ''}`;
     $('#loadMore').classList.toggle('hidden', shown >= filtered.length);
   }
   function refreshCard(id) {
@@ -880,7 +915,12 @@
   $('#search').addEventListener('keydown', e => { if (e.key === 'Enter') { const it = lookupCode(e.target.value); if (it) { addToCart(it); toast(`✔ Added ${it.name}`); } } });
   $('#catFilter').onchange = applyFilter; $('#inStock').onchange = applyFilter;
   $('#loadMore').onclick = () => { shown += PAGE; renderProducts(); };
-  $('#productList').addEventListener('click', qtyHandler); $('#productList').addEventListener('change', qtyInput);
+  $('#productList').addEventListener('click', e => {
+    const pin = e.target.closest('[data-pin]');
+    if (pin) { const it = byId.get(pin.dataset.pin); if (it) togglePin(it); return; }
+    qtyHandler(e);
+  });
+  $('#productList').addEventListener('change', qtyInput);
   $('#cartItems').addEventListener('click', e => { const r = e.target.closest('[data-rm]'); if (r) return setQty(r.dataset.rm, 0); qtyHandler(e); });
   $('#cartItems').addEventListener('change', qtyInput);
   $('#openCart').onclick = openCart;
