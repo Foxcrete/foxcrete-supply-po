@@ -103,14 +103,14 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await page.mouse.up();
   await page.click('#submitPO');
   await page.waitForSelector('#sheetStatus');
-  ok((await page.textContent('#sheetStatus')).includes('queued on this phone'), 'failed backup is queued');
-  ok(await page.isVisible('#retrySheet'), 'Retry Sheet Backup is shown');
+  ok((await page.locator('#sheetStatus').innerText()).includes('Sync unsuccessful'), 'failed sync says Sync unsuccessful: ' + (await page.locator('#sheetStatus').innerText()));
+  ok((await page.textContent('#retrySheet')) === 'Retry Sync', 'retry button is Retry Sync');
   ok((await page.textContent('#emailStatus')).includes('Emailed to billing@foxcretesupply.com'), 'billing email still sends');
 
   sheetMode = 'ok';
   const beforeRetry = posts.length;
   await page.click('#retrySheet');
-  await page.waitForFunction(() => (document.querySelector('#sheetStatus') || {}).textContent.includes('Saved to the Google Sheet'));
+  await page.waitForFunction(() => /^Sync updated at \d{1,2}:\d{2} [AP]M$/.test(((document.querySelector('#sheetStatus') || {}).textContent || '').trim()));
   const created = posts.slice(beforeRetry).find(call => call.body.action === 'create');
   ok(!!created, 'retry posts a create action');
   ok(/text\/plain/i.test(created.type), 'create uses text/plain (' + created.type + ')');
@@ -121,7 +121,8 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
 
   await page.click('.bottom-nav [data-tab=office]');
   await page.waitForSelector('.po');
-  ok((await page.textContent('#sheetBar')).includes('Synced with Google Sheet'), 'history shows the Google Sheet badge');
+  ok(/^Sync updated at \d{1,2}:\d{2} [AP]M$/.test((await page.textContent('#sheetBadge')).trim()), 'history shows Sync updated at local time: ' + (await page.textContent('#sheetBadge')).trim());
+  ok(!(await page.textContent('#tab-office')).includes('Google Sheet'), 'history does not mention Google Sheet');
   ok(await page.isVisible('#sheetRefresh'), 'Refresh is available');
   await page.click('.po-head');
   await page.click('.po.open [data-status=Staging]');

@@ -68,16 +68,31 @@
   let sheetConfigPromise = null;
   const SHEET_OUTBOX = 'fx_sheet_outbox';
 
+  function formatSyncClock(date = new Date()) {
+    const parts = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(date);
+    const get = (type) => (parts.find(part => part.type === type) || {}).value || '';
+    return `${get('hour')}:${get('minute')} ${get('dayPeriod')}`.replace(/\s+/g, ' ').trim();
+  }
+  function syncUpdatedText(date = new Date()) {
+    return `Sync updated at ${formatSyncClock(date)}`;
+  }
+  function setSyncBanner(ok, when = new Date()) {
+    const badge = $('#sheetBadge');
+    if (!badge) return;
+    badge.className = 'mode-note ' + (ok ? 'server' : 'local');
+    badge.textContent = ok ? syncUpdatedText(when) : 'Sync unsuccessful';
+  }
   function showModeNote() {
     const el = $('#modeNote');
     if (!el) return;
     if (serverMode) {
+      el.classList.remove('hidden');
       el.className = 'mode-note server';
       el.textContent = 'Shared server — purchase orders are saved for the whole crew.';
     } else if (sheetUrl) {
-      el.className = 'mode-note server';
-      el.textContent = 'Synced with Google Sheet — status changes are shared with the office.';
+      el.classList.add('hidden');
     } else {
+      el.classList.remove('hidden');
       el.className = 'mode-note local';
       el.textContent = 'This device only — purchase orders stay in this browser and are not shared with the office.';
     }
@@ -174,11 +189,11 @@
       });
       const text = await res.text();
       let data = {};
-      try { data = text ? JSON.parse(text) : {}; } catch { data = { ok: false, error: text.slice(0, 180) || 'The Google Sheet did not answer.' }; }
-      if (!res.ok || data.ok === false) return { ok: false, message: data.error || 'The Google Sheet did not save this PO.' };
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { ok: false, error: text.slice(0, 180) || 'Sync did not answer.' }; }
+      if (!res.ok || data.ok === false) return { ok: false, message: data.error || 'Sync did not save this PO.' };
       return { ok: true, data };
     } catch (e) {
-      return { ok: false, message: e.name === 'AbortError' ? 'The Google Sheet timed out.' : (e.message || 'Network error') };
+      return { ok: false, message: e.name === 'AbortError' ? 'Sync timed out.' : (e.message || 'Network error') };
     } finally { clearTimeout(timer); }
   }
   async function backupToSheet(po, emailResult) {
@@ -663,12 +678,12 @@
     if (!result || result.skipped) { el.className = 'hidden'; el.innerHTML = ''; return; }
     if (result.ok) {
       el.className = 'email-status ok';
-      el.textContent = 'Saved to the Google Sheet.';
+      el.textContent = syncUpdatedText();
       return;
     }
     el.className = 'email-status warn';
-    el.innerHTML = `<div>Google Sheet backup is queued on this phone. ${esc(result.message || 'It did not send.')}</div>
-      <div class="email-actions"><button type="button" class="btn btn-amber" id="retrySheet">Retry Sheet Backup</button></div>`;
+    el.innerHTML = `<div>Sync unsuccessful</div>
+      <div class="email-actions"><button type="button" class="btn btn-amber" id="retrySheet">Retry Sync</button></div>`;
     $('#retrySheet').onclick = async () => {
       const b = $('#retrySheet');
       b.disabled = true; b.textContent = 'Saving…';
@@ -709,7 +724,7 @@
       const mailed = { ...po, photos: body.photos, signature: body.signature };
       const emailResult = await emailPO(mailed).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
       mailed.emailStatus = emailStatusLabel(emailResult);
-      btn.textContent = 'Saving to Google Sheet…';
+      btn.textContent = 'Syncing…';
       const sheetResult = await backupToSheet(mailed, emailResult).catch(e => ({ ok: false, message: e.message || 'Network error' }));
       close('cartDrawer'); showReceipt(mailed, emailResult, sheetResult);
     } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
@@ -758,8 +773,8 @@
     const res = await fetch(sheetUrl, { cache: 'no-store' });
     const text = await res.text();
     let data = {};
-    try { data = JSON.parse(text); } catch { throw new Error('The Google Sheet did not return purchase orders.'); }
-    if (!res.ok || !data || data.ok !== true || !Array.isArray(data.orders)) throw new Error(data.error || 'Could not read the Google Sheet');
+    try { data = JSON.parse(text); } catch { throw new Error('Sync did not return purchase orders.'); }
+    if (!res.ok || !data || data.ok !== true || !Array.isArray(data.orders)) throw new Error(data.error || 'Could not read synced purchase orders.');
     return data.orders;
   }
   async function loadPOs() {
@@ -777,6 +792,7 @@
       } else if (useSheet) {
         const remote = await fetchSheetOrders();
         poCache = mergeSheetOrders(remote, readLocalPOs());
+        setSyncBanner(true);
       } else {
         poCache = readLocalPOs().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       }
@@ -785,8 +801,7 @@
       if (useSheet) {
         poCache = readLocalPOs().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
         renderPOs();
-        const note = $('#modeNote');
-        if (note) { note.className = 'mode-note local'; note.textContent = `Google Sheet could not refresh (${ex.message}). Showing purchase orders saved on this phone.`; }
+        setSyncBanner(false);
         return;
       }
       $('#poList').innerHTML = `<div class="empty">${esc(ex.message)}</div>`;
@@ -802,7 +817,7 @@
         ${poItemsTable(p)}
         ${((p.photos && p.photos.length) || p.signature) ? `<div class="po-photos">${(p.photos || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="photo"></a>`).join('')}${p.signature ? `<img class="sig" src="${p.signature}" alt="signature">` : ''}</div>` : ''}
         ${(!p.photos || !p.photos.length) && (p.photoCount || p.hasSignature) ? `<div class="po-sub">${p.photoCount ? `${p.photoCount} photo${p.photoCount === 1 ? '' : 's'} on the original submission` : ''}${p.hasSignature ? `${p.photoCount ? ' · ' : ''}signature on file` : ''}</div>` : ''}
-        ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not on the Google Sheet yet.</div>' : ''}
+        ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not synced yet.</div>' : ''}
         <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
       </div></div>`).join('') : '<div class="empty">No purchase order requests yet.</div>';
   }
@@ -826,7 +841,11 @@
     renderPOs(); $(`[data-po="${CSS.escape(id)}"]`)?.classList.add('open');
     if (sheetUrl && !serverMode) {
       const sheetResult = await pushSheetStatus(poCache[i] || po);
-      if (!sheetResult.ok && !sheetResult.skipped) return toast(`${id} → ${status} on this phone. Google Sheet did not update.`, true);
+      if (!sheetResult.ok && !sheetResult.skipped) {
+        setSyncBanner(false);
+        return toast('Sync unsuccessful', true);
+      }
+      setSyncBanner(true);
     } else if (sheetUrl) {
       postSheet({ action: 'status', id, status });
     }

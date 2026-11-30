@@ -75,7 +75,7 @@ GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/
 2. **Deploy → New deployment → Web app**. Execute as **Me**. Who has access: **Anyone**.
 3. Copy the `/exec` URL into `public/sheets-config.json` as `webAppUrl`.
 
-Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Synced with Google Sheet**, and status changes post back so every phone stays in sync. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh.
+Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Sync updated at** with the phone’s local time, and status changes post back so every phone stays in sync. If that refresh fails, the banner says **Sync unsuccessful** and Refresh stays available. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh.
 
 ## API (Express only)
 
