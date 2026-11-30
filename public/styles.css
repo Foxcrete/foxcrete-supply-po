@@ -105,6 +105,12 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .sheet-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px}
 .sheet-bar .mode-note{margin:0;flex:1}
 .sheet-bar .btn{flex:0 0 auto;min-height:40px;padding:8px 12px;font-size:14px}
+.po-search{display:flex;gap:8px;align-items:stretch;margin:0 0 8px}
+.po-search-field{position:relative;flex:1;min-width:0}
+.po-search-field input{padding-right:42px}
+.po-search input[type="search"]::-webkit-search-cancel-button,.po-search input[type="search"]::-webkit-search-decoration{appearance:none}
+.po-clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;border-radius:10px;background:transparent;color:var(--navy);font-weight:800;font-size:16px}
+.po-search>.btn{flex:0 0 auto;min-height:48px;padding:0 14px}
 .status-filter{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .chip{border:2px solid var(--navy);background:#fff;color:var(--navy);border-radius:999px;padding:8px 14px;font-weight:700;min-height:40px}.chip.active{background:var(--navy);color:#fff}
 .po{background:#fff;border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;overflow:hidden}

@@ -52,6 +52,14 @@
       <span id="sheetBadge" class="mode-note server">Syncing…</span>
       <button type="button" class="btn btn-ghost" id="sheetRefresh">Refresh</button>
     </div>
+    <div class="po-search">
+      <div class="po-search-field">
+        <input id="poSearch" type="search" placeholder="Search PO #, employee, job, SKU, notes…" autocomplete="off" enterkeyhint="search" aria-label="Search purchase orders">
+        <button type="button" id="poSearchClear" class="po-clear hidden" aria-label="Clear search">✕</button>
+      </div>
+      <button type="button" class="btn btn-amber" id="poSearchGo">Search</button>
+    </div>
+    <p id="poResultCount" class="result-count hidden"></p>
     <div class="status-filter" id="statusFilter">
       <button data-s="" class="chip active">All</button><button data-s="Pending" class="chip">Pending</button><button data-s="Reviewed" class="chip">Reviewed</button><button data-s="Staging" class="chip">Staging</button><button data-s="Billed" class="chip">Billed</button>
     </div>

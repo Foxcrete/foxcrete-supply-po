@@ -11,7 +11,7 @@
   let cart = JSON.parse(localStorage.getItem('fx_cart') || '[]');
   let shown = PAGE, filtered = [];
   let photos = []; // data URLs
-  let poCache = [], poStatusFilter = '';
+  let poCache = [], poStatusFilter = '', poQuery = '';
   const labelSel = new Set();
   const LS_POS = 'fx_pos';
   const STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
@@ -842,8 +842,30 @@
       $('#poList').innerHTML = `<div class="empty">${esc(ex.message)}</div>`;
     }
   }
+  function poSearchText(p) {
+    const when = p.createdAt ? new Date(p.createdAt) : null;
+    const bits = [
+      p.id, p.status, p.employeeName, p.jobName, p.jobAddress, p.poRef, p.notes,
+      p.emailStatus, p.createdAt, p.updatedAt,
+      when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : '',
+    ];
+    for (const it of p.items || []) bits.push(it.name, it.variation, it.sku, it.gtin, it.qty, it.price, it.lineTotal, it.price != null ? fmt(it.price) : '', it.lineTotal != null ? fmt(it.lineTotal) : '');
+    return bits.filter(v => v != null && v !== '').join(' ').toLowerCase();
+  }
+  function setPoQuery(value) {
+    poQuery = value;
+    const clear = $('#poSearchClear');
+    if (clear) clear.classList.toggle('hidden', !String(value || '').trim());
+    if (poCache.length || $('#poList')) renderPOs();
+  }
   function renderPOs() {
-    const list = poCache.filter(p => !poStatusFilter || p.status === poStatusFilter);
+    const terms = poQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = poCache.filter(p => (!poStatusFilter || p.status === poStatusFilter) && terms.every(term => poSearchText(p).includes(term)));
+    const countEl = $('#poResultCount');
+    if (countEl) {
+      countEl.classList.toggle('hidden', !terms.length);
+      countEl.textContent = terms.length ? `${list.length.toLocaleString()} matching purchase order${list.length === 1 ? '' : 's'}` : '';
+    }
     $('#poList').innerHTML = list.length ? list.map(p => `<div class="po" data-po="${esc(p.id)}">
       <div class="po-head"><div><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
       <div><div class="po-total">${fmt(p.total)}</div><div style="text-align:right"><span class="st st-${p.status}">${p.status}</span></div><div class="po-sub" style="text-align:right">${p.itemCount} items</div></div></div>
@@ -854,7 +876,7 @@
         ${(!p.photos || !p.photos.length) && (p.photoCount || p.hasSignature) ? `<div class="po-sub">${p.photoCount ? `${p.photoCount} photo${p.photoCount === 1 ? '' : 's'} on the original submission` : ''}${p.hasSignature ? `${p.photoCount ? ' · ' : ''}signature on file` : ''}</div>` : ''}
         ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not synced yet.</div>' : ''}
         <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
-      </div></div>`).join('') : '<div class="empty">No purchase order requests yet.</div>';
+      </div></div>`).join('') : `<div class="empty">${terms.length ? 'No matching purchase orders' : 'No purchase order requests yet.'}</div>`;
   }
   async function setStatus(id, status) {
     if (!STATUSES.includes(status)) return toast('Update failed', true);
@@ -943,6 +965,11 @@
   $('#sheetRefresh').onclick = () => loadPOs();
   $$('.bottom-nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $('#statusFilter').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; poStatusFilter = b.dataset.s; $$('#statusFilter .chip').forEach(c => c.classList.toggle('active', c === b)); renderPOs(); };
+  let poSearchTimer;
+  $('#poSearch').addEventListener('input', () => { clearTimeout(poSearchTimer); poSearchTimer = setTimeout(() => setPoQuery($('#poSearch').value), 80); });
+  $('#poSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(poSearchTimer); setPoQuery($('#poSearch').value); } });
+  $('#poSearchGo').onclick = () => { clearTimeout(poSearchTimer); setPoQuery($('#poSearch').value); };
+  $('#poSearchClear').onclick = () => { $('#poSearch').value = ''; setPoQuery(''); $('#poSearch').focus(); };
   $('#poList').onclick = e => {
     const s = e.target.closest('[data-status]'); const po = e.target.closest('[data-po]');
     if (s && po) return setStatus(po.dataset.po, s.dataset.status);
