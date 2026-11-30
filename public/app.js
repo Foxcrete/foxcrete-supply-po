@@ -64,16 +64,140 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   }
+  let sheetUrl = '';
+  let sheetConfigPromise = null;
+  const SHEET_OUTBOX = 'fx_sheet_outbox';
+
   function showModeNote() {
     const el = $('#modeNote');
     if (!el) return;
     if (serverMode) {
       el.className = 'mode-note server';
       el.textContent = 'Shared server — purchase orders are saved for the whole crew.';
+    } else if (sheetUrl) {
+      el.className = 'mode-note server';
+      el.textContent = 'Synced with Google Sheet — status changes are shared with the office.';
     } else {
       el.className = 'mode-note local';
       el.textContent = 'This device only — purchase orders stay in this browser and are not shared with the office.';
     }
+  }
+  function loadSheetConfig() {
+    if (!sheetConfigPromise) {
+      sheetConfigPromise = (async () => {
+        try {
+          const res = await fetch('./sheets-config.json', { cache: 'no-store' });
+          if (!res.ok) return '';
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) return '';
+          const data = await res.json();
+          const url = String(data && data.webAppUrl || '').trim();
+          sheetUrl = /^https:\/\/script\.google\.com\//.test(url) ? url : '';
+        } catch { sheetUrl = ''; }
+        return sheetUrl;
+      })();
+    }
+    return sheetConfigPromise;
+  }
+  function readOutbox() {
+    try {
+      const list = JSON.parse(localStorage.getItem(SHEET_OUTBOX) || '[]');
+      return Array.isArray(list) ? list : [];
+    } catch { return []; }
+  }
+  function writeOutbox(list) { localStorage.setItem(SHEET_OUTBOX, JSON.stringify(list)); }
+  function queueSheetOrder(order) {
+    const list = readOutbox().filter(item => item.id !== order.id);
+    list.push(order);
+    writeOutbox(list);
+  }
+  function dropQueuedSheetOrder(id) { writeOutbox(readOutbox().filter(item => item.id !== id)); }
+  function emailStatusLabel(result) {
+    if (!result) return '';
+    if (result.state === 'sent' && result.withFiles) return 'Emailed';
+    if (result.state === 'sent') return 'Emailed without photos';
+    if (result.state === 'activation') return 'Needs activation';
+    return 'Email failed';
+  }
+  function compactSheetOrder(po, emailStatus) {
+    const items = (po.items || []).map(it => ({
+      name: String(it.name || '').slice(0, 300),
+      variation: String(it.variation || '').slice(0, 200),
+      sku: String(it.sku || '').slice(0, 64),
+      qty: it.qty,
+      price: it.price ?? null,
+      lineTotal: it.lineTotal ?? null,
+      custom: !!it.custom,
+    }));
+    const order = {
+      id: po.id,
+      createdAt: po.createdAt,
+      status: po.status || 'Pending',
+      employeeName: String(po.employeeName || '').slice(0, 120),
+      jobName: String(po.jobName || '').slice(0, 200),
+      jobAddress: String(po.jobAddress || '').slice(0, 300),
+      poRef: String(po.poRef || '').slice(0, 100),
+      notes: String(po.notes || '').slice(0, 4000),
+      items,
+      itemCount: po.itemCount || items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0),
+      total: po.total,
+      hasUnpricedItems: !!po.hasUnpricedItems,
+      photoCount: Array.isArray(po.photos) ? po.photos.length : Number(po.photoCount || 0),
+      hasSignature: !!(po.signature || po.hasSignature),
+      emailStatus: emailStatus || po.emailStatus || '',
+      updatedAt: po.updatedAt || new Date().toISOString(),
+    };
+    let json = JSON.stringify(order);
+    while (json.length > 45000 && order.items.length > 1) {
+      order.items.pop();
+      order.truncated = true;
+      json = JSON.stringify(order);
+    }
+    if (json.length > 45000) {
+      order.notes = order.notes.slice(0, 500);
+      json = JSON.stringify(order);
+    }
+    if (json.length > 45000) order.notes = '';
+    return order;
+  }
+  async function postSheet(body) {
+    const url = await loadSheetConfig();
+    if (!url) return { ok: false, skipped: true, message: '' };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { ok: false, error: text.slice(0, 180) || 'The Google Sheet did not answer.' }; }
+      if (!res.ok || data.ok === false) return { ok: false, message: data.error || 'The Google Sheet did not save this PO.' };
+      return { ok: true, data };
+    } catch (e) {
+      return { ok: false, message: e.name === 'AbortError' ? 'The Google Sheet timed out.' : (e.message || 'Network error') };
+    } finally { clearTimeout(timer); }
+  }
+  async function backupToSheet(po, emailResult) {
+    const label = emailResult ? emailStatusLabel(emailResult) : (po.emailStatus || '');
+    const order = compactSheetOrder(po, label);
+    const result = await postSheet({ action: 'create', order });
+    if (result.skipped) return result;
+    if (result.ok) dropQueuedSheetOrder(order.id);
+    else queueSheetOrder(order);
+    const list = readLocalPOs();
+    const saved = list.find(item => item.id === po.id);
+    if (saved) { saved.sheetSynced = !!result.ok; saved.emailStatus = order.emailStatus; writeLocalPOs(list); }
+    return result;
+  }
+  async function pushSheetStatus(po) {
+    const statusResult = await postSheet({ action: 'status', id: po.id, status: po.status });
+    if (statusResult.ok || statusResult.skipped) return statusResult;
+    if (/not found/i.test(statusResult.message || '')) return backupToSheet(po);
+    return statusResult;
   }
   async function parseCatalog(res) {
     if (!res || !res.ok) return null;
@@ -530,6 +654,26 @@
       b.disabled = true; b.textContent = 'Sending…';
       const next = await emailPO(po).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
       paintEmailStatus(po, next);
+      if (sheetUrl) postSheet({ action: 'email_status', id: po.id, emailStatus: emailStatusLabel(next) });
+    };
+  }
+  function paintSheetStatus(po, result) {
+    const el = $('#sheetStatus');
+    if (!el) return;
+    if (!result || result.skipped) { el.className = 'hidden'; el.innerHTML = ''; return; }
+    if (result.ok) {
+      el.className = 'email-status ok';
+      el.textContent = 'Saved to the Google Sheet.';
+      return;
+    }
+    el.className = 'email-status warn';
+    el.innerHTML = `<div>Google Sheet backup is queued on this phone. ${esc(result.message || 'It did not send.')}</div>
+      <div class="email-actions"><button type="button" class="btn btn-amber" id="retrySheet">Retry Sheet Backup</button></div>`;
+    $('#retrySheet').onclick = async () => {
+      const b = $('#retrySheet');
+      b.disabled = true; b.textContent = 'Saving…';
+      const next = await backupToSheet(po).catch(e => ({ ok: false, message: e.message }));
+      paintSheetStatus(po, next);
     };
   }
 
@@ -564,11 +708,14 @@
       // Express stores photos as /uploads paths. Keep the compressed data URLs so the email and Retry can attach them.
       const mailed = { ...po, photos: body.photos, signature: body.signature };
       const emailResult = await emailPO(mailed).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
-      close('cartDrawer'); showReceipt(mailed, emailResult);
+      mailed.emailStatus = emailStatusLabel(emailResult);
+      btn.textContent = 'Saving to Google Sheet…';
+      const sheetResult = await backupToSheet(mailed, emailResult).catch(e => ({ ok: false, message: e.message || 'Network error' }));
+      close('cartDrawer'); showReceipt(mailed, emailResult, sheetResult);
     } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
     finally { btn.disabled = false; btn.textContent = 'Submit Purchase Order Request'; }
   }
-  function showReceipt(po, emailResult) {
+  function showReceipt(po, emailResult, sheetResult) {
     $('#receiptBody').innerHTML = `<div class="drawer-head"><div><h2>PO Request Submitted</h2><div class="no-pay">No Payment Collected</div></div><button class="icon-btn" data-close="receiptModal">✕</button></div>
       <div class="drawer-body">
         <div style="text-align:center;margin:6px 0 14px"><div style="font-size:44px">✅</div><div class="po-id" style="font-size:24px">${esc(po.id)}</div><span class="st st-${po.status}">${po.status}</span></div>
@@ -576,9 +723,11 @@
         <div class="po-sub">${new Date(po.createdAt).toLocaleString()}</div>
         ${poItemsTable(po)}
         <div id="emailStatus"></div>
+        <div id="sheetStatus"></div>
         <button class="btn btn-amber wide big" data-close="receiptModal" style="margin-top:14px">Done</button>
       </div>`;
     paintEmailStatus(po, emailResult || { state: 'failed', message: 'Email did not send.' });
+    paintSheetStatus(po, sheetResult);
     open('receiptModal');
   }
 
@@ -588,8 +737,36 @@
       ${po.items.map(i => `<tr><td>${esc(i.name)}${i.variation ? ' — ' + esc(i.variation) : ''}<div class="po-sub">${i.custom ? 'Custom' : 'SKU ' + esc(i.sku)} · ${i.price != null ? fmt(i.price) : 'TBD'}</div></td><td class="r">${i.qty}</td><td class="r">${i.lineTotal != null ? fmt(i.lineTotal) : 'TBD'}</td></tr>`).join('')}
       <tr><th colspan="2">Total${po.hasUnpricedItems ? ' (+ TBD items)' : ''}</th><th class="r">${fmt(po.total)}</th></tr></tbody></table>`;
   }
+  function mergeSheetOrders(remote, local) {
+    const localById = new Map(local.map(po => [po.id, po]));
+    const seen = new Set();
+    const merged = remote.map(order => {
+      seen.add(order.id);
+      const localPo = localById.get(order.id);
+      return {
+        ...order,
+        photos: localPo && Array.isArray(localPo.photos) ? localPo.photos : [],
+        signature: localPo && localPo.signature ? localPo.signature : null,
+        sheetSynced: true,
+      };
+    });
+    local.forEach(po => { if (!seen.has(po.id)) merged.push({ ...po, sheetSynced: false }); });
+    merged.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return merged;
+  }
+  async function fetchSheetOrders() {
+    const res = await fetch(sheetUrl, { cache: 'no-store' });
+    const text = await res.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { throw new Error('The Google Sheet did not return purchase orders.'); }
+    if (!res.ok || !data || data.ok !== true || !Array.isArray(data.orders)) throw new Error(data.error || 'Could not read the Google Sheet');
+    return data.orders;
+  }
   async function loadPOs() {
     $('#poList').innerHTML = '<div class="empty">Loading…</div>';
+    await loadSheetConfig();
+    const useSheet = !!sheetUrl && !serverMode;
+    $('#sheetBar')?.classList.toggle('hidden', !useSheet);
     showModeNote();
     try {
       if (serverMode) {
@@ -597,11 +774,21 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !Array.isArray(data)) throw new Error(data.error || 'Could not load purchase orders');
         poCache = data;
+      } else if (useSheet) {
+        const remote = await fetchSheetOrders();
+        poCache = mergeSheetOrders(remote, readLocalPOs());
       } else {
         poCache = readLocalPOs().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       }
       renderPOs();
     } catch (ex) {
+      if (useSheet) {
+        poCache = readLocalPOs().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+        renderPOs();
+        const note = $('#modeNote');
+        if (note) { note.className = 'mode-note local'; note.textContent = `Google Sheet could not refresh (${ex.message}). Showing purchase orders saved on this phone.`; }
+        return;
+      }
       $('#poList').innerHTML = `<div class="empty">${esc(ex.message)}</div>`;
     }
   }
@@ -614,10 +801,13 @@
         ${p.jobAddress ? `<div class="po-sub">Job: ${esc(p.jobAddress)}</div>` : ''}${p.poRef ? `<div class="po-sub">PO Ref: ${esc(p.poRef)}</div>` : ''}${p.notes ? `<div class="po-sub">Notes: ${esc(p.notes)}</div>` : ''}
         ${poItemsTable(p)}
         ${((p.photos && p.photos.length) || p.signature) ? `<div class="po-photos">${(p.photos || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="photo"></a>`).join('')}${p.signature ? `<img class="sig" src="${p.signature}" alt="signature">` : ''}</div>` : ''}
+        ${(!p.photos || !p.photos.length) && (p.photoCount || p.hasSignature) ? `<div class="po-sub">${p.photoCount ? `${p.photoCount} photo${p.photoCount === 1 ? '' : 's'} on the original submission` : ''}${p.hasSignature ? `${p.photoCount ? ' · ' : ''}signature on file` : ''}</div>` : ''}
+        ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not on the Google Sheet yet.</div>' : ''}
         <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
       </div></div>`).join('') : '<div class="empty">No purchase order requests yet.</div>';
   }
   async function setStatus(id, status) {
+    if (!STATUSES.includes(status)) return toast('Update failed', true);
     let po;
     if (serverMode) {
       const res = await fetch('/api/pos/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
@@ -625,14 +815,22 @@
       po = await res.json();
     } else {
       const list = readLocalPOs();
-      po = list.find(p => p.id === id);
-      if (!po || !STATUSES.includes(status)) return toast('Update failed', true);
+      po = list.find(p => p.id === id) || poCache.find(p => p.id === id);
+      if (!po) return toast('Update failed', true);
       po.status = status;
       po.updatedAt = new Date().toISOString();
-      writeLocalPOs(list);
+      if (list.some(item => item.id === id)) writeLocalPOs(list.map(item => item.id === id ? po : item));
     }
-    const i = poCache.findIndex(p => p.id === id); if (i >= 0) poCache[i] = po;
-    renderPOs(); $(`[data-po="${CSS.escape(id)}"]`)?.classList.add('open'); toast(`${id} → ${status}`);
+    const i = poCache.findIndex(p => p.id === id);
+    if (i >= 0) poCache[i] = { ...poCache[i], ...po, status, updatedAt: po.updatedAt };
+    renderPOs(); $(`[data-po="${CSS.escape(id)}"]`)?.classList.add('open');
+    if (sheetUrl && !serverMode) {
+      const sheetResult = await pushSheetStatus(poCache[i] || po);
+      if (!sheetResult.ok && !sheetResult.skipped) return toast(`${id} → ${status} on this phone. Google Sheet did not update.`, true);
+    } else if (sheetUrl) {
+      postSheet({ action: 'status', id, status });
+    }
+    toast(`${id} → ${status}`);
   }
 
   // ---------- QR labels ----------
@@ -683,6 +881,7 @@
   $('#photoPreview').onclick = e => { const b = e.target.closest('[data-rmphoto]'); if (b) { photos.splice(+b.dataset.rmphoto, 1); renderPhotos(); } };
   $('#poForm').onsubmit = submitPO;
   $('#exportCsv').onclick = exportCsv;
+  $('#sheetRefresh').onclick = () => loadPOs();
   $$('.bottom-nav button').forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $('#statusFilter').onclick = e => { const b = e.target.closest('[data-s]'); if (!b) return; poStatusFilter = b.dataset.s; $$('#statusFilter .chip').forEach(c => c.classList.toggle('active', c === b)); renderPOs(); };
   $('#poList').onclick = e => {
@@ -704,6 +903,6 @@
   if ('serviceWorker' in navigator && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs, emailPO }; // test hook
+  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs, emailPO, compactSheetOrder, loadSheetConfig }; // test hook
   loadCatalog().catch(e => { $('#productList').innerHTML = `<div class="empty">Failed to load catalog: ${esc(e.message)}</div>`; });
 })();
