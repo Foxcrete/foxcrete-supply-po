@@ -336,20 +336,53 @@
     const stamp = `${get('month')} ${get('day')}, ${get('hour')}:${get('minute')} ${get('dayPeriod')}`.trim();
     return stamp.replace(/\s+/g, ' ');
   }
-  async function loadSyncNote() {
+  let catalogSyncedAt = '';
+  function showStockNote(meta, failed) {
     const el = $('#syncNote');
     if (!el) return;
-    try {
-      const res = await fetch('./catalog-meta.json', { headers: { Accept: 'application/json' }, cache: 'no-store' });
-      if (!res.ok) return;
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('text/html')) return;
-      const meta = await res.json();
-      const stamp = formatSyncCT(meta && meta.syncedAt);
-      if (!stamp) return;
-      el.textContent = `Stock synced ${stamp} CT`;
-      el.classList.remove('hidden');
-    } catch { /* no sync file yet, or the static host has no catalog-meta.json */ }
+    el.classList.remove('hidden');
+    if (failed) {
+      el.className = 'sync-note bad';
+      el.textContent = 'Sync unsuccessful';
+      return;
+    }
+    const stamp = formatSyncCT(meta && meta.syncedAt);
+    if (!stamp) return;
+    catalogSyncedAt = meta.syncedAt;
+    el.className = 'sync-note';
+    el.textContent = `Stock synced ${stamp} CT`;
+  }
+  async function fetchFreshJson(path) {
+    const url = `${path}${path.includes('?') ? '&' : '?'}_=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html')) return null;
+    try { return await res.json(); } catch { return null; }
+  }
+  async function readCatalogMeta() {
+    const meta = await fetchFreshJson('./catalog-meta.json');
+    return meta && meta.syncedAt ? meta : null;
+  }
+  async function loadSyncNote() {
+    try { showStockNote(await readCatalogMeta(), false); } catch { /* no stock file yet */ }
+  }
+  function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+  async function waitForNewerStock(previous) {
+    const deadline = Date.now() + 90000;
+    const previousMs = previous ? new Date(previous).getTime() : 0;
+    while (Date.now() < deadline) {
+      await sleep(5000);
+      const meta = await readCatalogMeta();
+      const nextMs = meta ? new Date(meta.syncedAt).getTime() : 0;
+      if (meta && nextMs && (!previous || nextMs > previousMs)) return meta;
+    }
+    return null;
+  }
+  async function reloadPublicCatalog() {
+    const data = await fetchFreshJson('./catalog.json');
+    if (data && Array.isArray(data.items)) installCatalog(data);
+    return data;
   }
   function lookupCode(raw) {
     let c = normCode(raw);
@@ -403,27 +436,39 @@
     if (gen !== pinPushGen || result.skipped) return;
     if (!result.ok) toast('Sync unsuccessful', true);
   }
-  function setCatalogSyncStatus(ok) {
-    const el = $('#catalogSyncStatus');
+  function showSyncingStock() {
+    const el = $('#syncNote');
     if (!el) return;
     el.classList.remove('hidden');
-    el.className = 'sync-note ' + (ok ? 'ok' : 'bad');
-    el.textContent = ok ? syncUpdatedText() : 'Sync unsuccessful';
+    el.className = 'sync-note';
+    el.textContent = 'Syncing stock…';
   }
   async function syncCatalogNow() {
     const btn = $('#catalogSync');
     if (btn) btn.disabled = true;
-    const status = $('#catalogSyncStatus');
-    if (status) { status.classList.remove('hidden'); status.className = 'sync-note'; status.textContent = 'Syncing…'; }
-    let ok = false;
-    try {
-      const url = await loadSheetConfig();
-      if (url) ok = await pullSharedPins();
-      else ok = true;
-      try { installCatalog(await fetchCatalogData()); } catch { if (!url) ok = false; }
-      try { await loadSyncNote(); } catch {}
-    } catch { ok = false; }
-    setCatalogSyncStatus(ok);
+    if (!catalogSyncedAt) {
+      const current = await readCatalogMeta();
+      if (current) catalogSyncedAt = current.syncedAt;
+    }
+    const previous = catalogSyncedAt;
+    showSyncingStock();
+    pullSharedPins().catch(() => {});
+    const trigger = await postSheet({ action: 'sync_stock' });
+    if (!trigger.ok) {
+      try { await reloadPublicCatalog(); await readCatalogMeta(); } catch {}
+      showStockNote(null, true);
+      if (btn) btn.disabled = false;
+      return;
+    }
+    const meta = await waitForNewerStock(previous);
+    try { await reloadPublicCatalog(); } catch {}
+    if (!meta) {
+      try { await readCatalogMeta(); } catch {}
+      showStockNote(null, true);
+    } else {
+      showStockNote(meta, false);
+      toast('Stock synced');
+    }
     if (btn) btn.disabled = false;
   }
   function togglePin(it) {

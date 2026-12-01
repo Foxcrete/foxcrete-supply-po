@@ -73,12 +73,39 @@ function doPost(e) {
     if (action === 'status') return updateStatus_(body.id, body.status);
     if (action === 'email_status') return updateEmailStatus_(body.id, body.emailStatus);
     if (action === 'set_pins') return setPins_(body.pinned);
+    if (action === 'sync_stock') return syncStock_();
     return json_({ ok: false, error: 'Unknown action' });
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message || err) });
   } finally {
     lock.releaseLock();
   }
+}
+
+/**
+ * Start the existing Square catalog workflow on GitHub.
+ * Store a fine-grained PAT as script property GITHUB_SYNC_TOKEN
+ * (Actions: Read and Write on Foxcrete/foxcrete-supply-po).
+ * Never send that token to the browser.
+ */
+function syncStock_() {
+  var token = PropertiesService.getScriptProperties().getProperty('GITHUB_SYNC_TOKEN') || '';
+  if (!token) return json_({ ok: false, error: 'Stock sync token not configured yet.' });
+  var response = UrlFetchApp.fetch('https://api.github.com/repos/Foxcrete/foxcrete-supply-po/actions/workflows/sync-square.yml/dispatches', {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'Foxcrete-Supply-PO'
+    },
+    payload: JSON.stringify({ ref: 'main' })
+  });
+  var code = response.getResponseCode();
+  if (code === 204) return json_({ ok: true, dispatched: true });
+  return json_({ ok: false, error: 'Stock sync was not accepted (' + code + ').' });
 }
 
 function readPins_() {
