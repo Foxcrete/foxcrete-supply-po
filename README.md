@@ -74,7 +74,8 @@ GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/
 1. Open the spreadsheet → **Extensions → Apps Script**, replace the sample code with that file, and save.
 2. **Deploy → New deployment → Web app**. Execute as **Me**. Who has access: **Anyone**.
 3. Copy the `/exec` URL into `public/sheets-config.json` as `webAppUrl`.
-4. After later edits to `scripts/google-apps-script.gs`, open **Deploy → Manage deployments → pencil → Version: New version → Deploy**. That keeps the same `/exec` URL. The shared catalog pins are stored in the script’s properties, not in another sheet tab. The Catalog **Sync** button pulls those pins, and pinning an item sends the list back.
+4. After later edits to `scripts/google-apps-script.gs`, open **Deploy → Manage deployments → pencil → Version: New version → Deploy**. That keeps the same `/exec` URL. The shared catalog pins are stored in the script’s properties, not in another sheet tab. Pinning an item sends the list back.
+5. Catalog **Sync Stock** asks that web app to start the Square workflow. In the Apps Script editor, open **Project Settings → Script properties** and add `GITHUB_SYNC_TOKEN`: a fine-grained GitHub token with Actions read and write on this repo. The token stays in Apps Script and is never put in the web app.
 
 Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Sync updated at** with the phone’s local time, and status changes post back so every phone stays in sync. If that refresh fails, the banner says **Sync unsuccessful** and Refresh stays available. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh.
 
