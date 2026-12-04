@@ -1,7 +1,7 @@
 // App-shell cache. Paths are relative to this file so GitHub Pages
 // (/foxcrete-supply-po/) and the Express server (/) both work.
 // Camera access uses getUserMedia and is never intercepted here.
-const CACHE = 'foxcrete-po-v11';
+const CACHE = 'foxcrete-po-v13';
 const SHELL = [
   './index.html',
   './styles.css',

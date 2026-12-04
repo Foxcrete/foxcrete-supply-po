@@ -10,14 +10,31 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  // Never deliver a real message to billing@ during this UI check.
+  // Never deliver a real message to billing@ or write a real PO row during this UI check.
   const emailCalls = [];
-  await page.route('https://formsubmit.co/**', async (route) => {
+  let formsubmitHits = 0;
+  await page.route('https://formsubmit.co/**', route => { formsubmitHits += 1; return route.abort(); });
+  await page.route('https://script.google.com/**', async (route) => {
     const req = route.request();
-    const buf = req.postDataBuffer();
-    const raw = buf ? buf.toString('latin1') : '';
-    emailCalls.push({ url: req.url(), method: req.method(), raw, hasFile: /filename=/.test(raw) });
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: 'true', message: 'Mocked. No email was sent.' }) });
+    if (req.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, orders: [], pinned: [] }) });
+      return;
+    }
+    const raw = req.postData() || '';
+    let body = {};
+    try { body = JSON.parse(raw); } catch { body = {}; }
+    emailCalls.push({ url: req.url(), method: req.method(), type: req.headers()['content-type'] || '', raw, body });
+    if (body.action === 'send_email') {
+      const order = body.order || {};
+      const photos = Array.isArray(order.photos) ? order.photos.length : 0;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, emailStatus: photos ? 'Emailed' : 'Emailed without photos', photosAttached: photos, attached: photos + (order.signature ? 1 : 0), rowUpdated: true }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
   });
   await page.goto(BASE); await page.waitForSelector('.card');
   ok((await page.textContent('#resultCount')).includes('1,756'), 'catalog loaded 1,756 items');
@@ -78,22 +95,25 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await page.click('#submitPO'); await page.waitForSelector('#receiptModal.open');
   const rid = (await page.textContent('#receiptModal .po-id')).trim(); ok(/^PO-\d{8}-\d{3}$/.test(rid), 'receipt shown: ' + rid);
   ok((await page.textContent('#emailStatus')).includes('Emailed to billing@foxcretesupply.com'), 'receipt says the PO was emailed');
-  ok(emailCalls.length === 1 && emailCalls[0].url === 'https://formsubmit.co/ajax/billing@foxcretesupply.com' && emailCalls[0].method === 'POST', 'FormSubmit mocked at the billing endpoint');
-  const mail = emailCalls[0].raw;
-  ok(mail.includes('name="_subject"') && mail.includes(rid) && mail.includes('Smith Patio') && mail.includes('$'), 'subject has PO number, job, and total');
-  ok(mail.includes('name="_template"') && (mail.includes('\r\ntable\r\n') || mail.includes('\ntable\n')), 'table template');
-  ok(mail.includes('name="_captcha"') && mail.includes('false'), 'captcha disabled');
-  ok(['PO Number', 'Date/Time (CT)', 'Employee Name', 'Job / Customer Name', 'Job Address / #', 'PO Reference #', 'Notes', 'Line Items', 'Estimated Total'].every(f => mail.includes(`name="${f}"`)), 'structured PO fields present');
-  ok(mail.includes(`filename="${rid}-photo-1.jpg"`) && mail.includes(`filename="${rid}-signature.png"`), 'photo and signature attached');
+  const emails = emailCalls.filter(call => call.body.action === 'send_email');
+  ok(formsubmitHits === 0, 'FormSubmit is not used');
+  ok(emails.length === 1 && /script\.google\.com/.test(emails[0].url) && emails[0].method === 'POST', 'email posts once to the Apps Script web app');
+  ok(/text\/plain/i.test(emails[0].type), 'email uses text/plain JSON');
+  const mailed = emails[0].body.order;
+  ok(mailed.id === rid && mailed.jobName.includes('Smith Patio') && typeof mailed.total === 'number', 'email payload has the PO number, job, and total');
+  ok(Array.isArray(mailed.photos) && mailed.photos[0].startsWith('data:image/') && String(mailed.signature || '').startsWith('data:image/'), 'photo and signature are data URLs on the email');
+  ok(['employeeName', 'jobAddress', 'poRef', 'notes', 'items', 'createdAt'].every(key => mailed[key] != null && mailed[key] !== ''), 'PO fields are included for the email');
+  const creates = emailCalls.filter(call => call.body.action === 'create');
+  ok(creates.length >= 1 && creates.every(call => !call.raw.includes('data:image')), 'the saved row has no photo bytes');
   await shot(page, 'po_receipt.png');
   await page.click('#receiptModal .btn.big');
   ok((await page.isHidden('#cartBar')), 'cart cleared after submit');
   // PO history
   await page.click('.bottom-nav [data-tab=office]'); await page.waitForSelector('.po');
   const filters = await page.$$eval('#statusFilter [data-s]', els => els.map(e => e.dataset.s).join(','));
-  ok(filters === ',Pending,Staging,Billed,Paid', 'status filters: ' + filters);
+  ok(filters === ',Pending,Staging,Billed,Paid,archive', 'status filters: ' + filters);
   ok(!(await page.textContent('#statusFilter')).includes('Reviewed'), 'Reviewed is not a filter chip');
-  await page.click('.po-head');
+  await page.click('.po-id');
   const segs = await page.$$eval('.po.open .seg [data-status]', els => els.map(e => e.dataset.status).join(','));
   ok(segs === 'Pending,Staging,Billed,Paid', 'status selector: ' + segs);
   await page.click('.po.open [data-status=Staging]'); await page.waitForTimeout(200);
@@ -107,6 +127,42 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok(paidStyle === 'rgb(42, 60, 109)', 'Paid badge uses navy: ' + paidStyle);
   ok(await page.$$eval('.po.open .po-photos img', a => a.length) === 2, 'photo + signature saved & shown');
   await shot(page, 'po_history.png');
+  const archiveLabels = await page.$$eval('.po.open .po-archive', els => els.map(el => `${el.dataset.archiveSlot}:${el.textContent.trim()}`));
+  ok(archiveLabels.join(',') === 'list:Archive,detail:Archive', 'list and detail both offer Archive: ' + archiveLabels.join(','));
+  let cancelMessage = '';
+  page.once('dialog', async (dialog) => {
+    cancelMessage = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.click('.po.open .po-head .po-archive');
+  ok(cancelMessage.includes(rid), 'confirm names the PO: ' + cancelMessage);
+  ok((await page.textContent('#poList')).includes(rid), 'cancel keeps the PO in All');
+  page.once('dialog', dialog => dialog.accept());
+  await page.click('.po.open .po-body .po-archive');
+  await page.waitForTimeout(300);
+  ok(!(await page.textContent('#poList')).includes(rid), 'All hides the archived PO');
+  await page.click('#statusFilter [data-s=Paid]');
+  ok(!(await page.textContent('#poList')).includes(rid), 'Paid hides the archived PO');
+  await page.click('#statusFilter [data-s=archive]');
+  ok((await page.textContent('#poList')).includes(rid), 'Archive shows the archived PO');
+  ok((await page.textContent(`[data-po="${rid}"] .st`)).includes('Paid'), 'archived PO keeps Paid');
+  ok((await page.locator(`[data-po="${rid}"] .po-archive`).first().textContent()).includes('Unarchive'), 'archived PO offers Unarchive');
+  const saved = await page.evaluate(async (id) => {
+    const list = await fetch('/api/pos').then(r => r.json());
+    return list.find(po => po.id === id);
+  }, rid);
+  ok(saved && saved.archived === true && saved.status === 'Paid' && !!saved.archivedAt, 'server stores the archive flag, timestamp, and status');
+  await page.fill('#poSearch', 'Smith');
+  await page.waitForTimeout(200);
+  ok((await page.textContent('#poList')).includes(rid), 'Archive search finds the job');
+  await page.fill('#poSearch', '');
+  await page.waitForTimeout(200);
+  await page.click(`[data-po="${rid}"] .po-archive`);
+  await page.waitForTimeout(300);
+  ok(!(await page.textContent('#poList')).includes(rid), 'unarchive leaves Archive');
+  await page.click('#statusFilter [data-s=""]');
+  ok((await page.textContent('#poList')).includes(rid), 'All shows the PO again');
+  ok((await page.textContent('.po .st')).includes('Paid'), 'unarchive keeps Paid');
   const rejected = await page.evaluate(async () => {
     const res = await fetch('/api/pos/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Reviewed' }) });
     return res.status;
@@ -117,6 +173,16 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
     return res.status;
   });
   ok(accepted === 404, 'Paid passes status validation: ' + accepted);
+  const badArchive = await page.evaluate(async () => {
+    const res = await fetch('/api/pos/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: 'maybe' }) });
+    return res.status;
+  });
+  ok(badArchive === 400, 'archive flag must be true or false: ' + badArchive);
+  const missingArchive = await page.evaluate(async () => {
+    const res = await fetch('/api/pos/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: true }) });
+    return res.status;
+  });
+  ok(missingArchive === 404, 'archive on a missing PO is 404: ' + missingArchive);
   await page.route(/\/api\/pos$/, async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     const res = await route.fetch();
@@ -169,7 +235,7 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok((await page.textContent('#poList')).includes('PO-LEGACY-REVIEWED'), 'search still finds Reviewed');
   await page.fill('#poSearch', '');
   await page.waitForTimeout(200);
-  await page.click('[data-po="PO-LEGACY-REVIEWED"] .po-head');
+  await page.click('[data-po="PO-LEGACY-REVIEWED"] .po-id');
   const legacySegs = await page.$$eval('[data-po="PO-LEGACY-REVIEWED"] .seg [data-status]', els => els.map(e => e.dataset.status).join(','));
   ok(legacySegs === 'Pending,Staging,Billed,Paid', 'legacy PO offers the current statuses');
   await page.click('[data-po="PO-LEGACY-REVIEWED"] [data-status=Paid]');

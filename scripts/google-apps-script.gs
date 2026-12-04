@@ -20,6 +20,24 @@
  * The browser posts JSON with Content-Type: text/plain so the request
  * is a simple CORS request (no preflight). Photos and signatures are
  * never stored here — only a count and a hasSignature flag.
+ *
+ * doPost action "send_email" emails billing@foxcretesupply.com from
+ * office@foxcreteconstruction.com when that address is a Send-mail-as
+ * alias on the deploying account (GmailApp). Reply-To is office@.
+ * The display name stays "Foxcrete Supply PO". Photo and signature bytes
+ * arrive as base64 data URLs, are attached with Utilities.newBlob, and
+ * are then discarded. They are never written to Drive, this sheet, the
+ * payload column, or Script Properties (a property value is only 9 KB).
+ * Paste Code.gs and appsscript.json, run authorizeEmail, click Allow,
+ * then Deploy → Manage deployments → pencil → Version: New version → Deploy.
+ * Scopes live in scripts/appsscript.json. GmailApp.getAliases needs
+ * https://mail.google.com/ — gmail.send alone is not enough.
+ *
+ * doPost action "archive" takes {id, archived: true|false}. It appends an
+ * Archived column after the existing columns when that header is missing
+ * (columns A–N stay put), writes the flag there, patches archived and
+ * archivedAt in the payload JSON, and updates Updated At. Status is left
+ * as it is, and the row is not deleted.
  */
 var SPREADSHEET_ID = '1JNgf_swcv5gWQY5OQpfcSdqAbn7NukDdIC8bg9sSxK8';
 var TAB_NAME = 'PURCHASE ORDER';
@@ -44,6 +62,17 @@ var STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
 var CELL_LIMIT = 45000;
 var PIN_PROP = 'FOXCRETE_PINNED_ITEMS';
 var PIN_TIME_PROP = 'FOXCRETE_PINNED_UPDATED_AT';
+var BILLING_EMAIL = 'billing@foxcretesupply.com';
+var FROM_EMAIL = 'office@foxcreteconstruction.com';
+// Gmail allows 25 MB of attachments. Reject before send, above the app's
+// ~3.5 MB client cap, so a normal PO is mailed once and an oversized
+// request can be retried without files.
+var MAX_EMAIL_ATTACH_BYTES = 20 * 1024 * 1024;
+
+/** Run this once from the editor (Run → authorizeEmail) and click Allow. */
+function authorizeEmail() {
+  GmailApp.getAliases();
+}
 
 function doGet(e) {
   try {
@@ -60,18 +89,23 @@ function doGet(e) {
 }
 
 function doPost(e) {
+  var body = {};
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (parseErr) {
+    return json_({ ok: false, error: 'Invalid JSON' });
+  }
+  var action = String(body.action || '');
+  // Sending mail can take a while. Do it outside the sheet lock so a PO
+  // email does not block status updates, and so attachment bytes are not
+  // held while other requests wait.
+  if (action === 'send_email') return sendPoEmail_(body);
   var lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
-    var body = {};
-    try {
-      body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    } catch (parseErr) {
-      return json_({ ok: false, error: 'Invalid JSON' });
-    }
-    var action = String(body.action || '');
     if (action === 'create') return createOrder_(body.order || body.po || {});
     if (action === 'status') return updateStatus_(body.id, body.status);
+    if (action === 'archive') return updateArchive_(body.id, body.archived);
     if (action === 'email_status') return updateEmailStatus_(body.id, body.emailStatus);
     if (action === 'set_pins') return setPins_(body.pinned);
     if (action === 'sync_stock') return syncStock_();
@@ -147,8 +181,13 @@ function createOrder_(order) {
   var sh = sheet_();
   var row = rowFromOrder_(order);
   var existing = findRow_(sh, order.id);
+  var rowIndex = existing;
   if (existing) sh.getRange(existing, 1, 1, HEADERS.length).setValues([row]);
-  else sh.appendRow(row);
+  else {
+    sh.appendRow(row);
+    rowIndex = sh.getLastRow();
+  }
+  writeArchivedCell_(sh, rowIndex, isArchivedFlag_(order.archived));
   return json_({ ok: true, id: String(order.id) });
 }
 
@@ -167,18 +206,290 @@ function updateStatus_(id, status) {
   return json_({ ok: true, id: id, status: status });
 }
 
-function updateEmailStatus_(id, emailStatus) {
+function updateArchive_(id, archived) {
   id = String(id || '');
-  emailStatus = String(emailStatus || '').slice(0, 120);
   if (!id) return json_({ ok: false, error: 'PO # is required.' });
+  var flag = archived === true || archived === 'true' ? true : (archived === false || archived === 'false' ? false : null);
+  if (flag === null) return json_({ ok: false, error: 'archived must be true or false.' });
   var sh = sheet_();
   var rowIndex = findRow_(sh, id);
   if (!rowIndex) return json_({ ok: false, error: 'Not found' });
   var updatedAt = new Date().toISOString();
+  var archivedAt = flag ? updatedAt : '';
+  writeArchivedCell_(sh, rowIndex, flag);
+  sh.getRange(rowIndex, 13).setValue(updatedAt);
+  patchPayload_(sh, rowIndex, { archived: flag, archivedAt: archivedAt, updatedAt: updatedAt });
+  return json_({ ok: true, id: id, archived: flag, archivedAt: archivedAt, updatedAt: updatedAt });
+}
+
+function updateEmailStatus_(id, emailStatus) {
+  return json_(applyEmailStatus_(id, emailStatus));
+}
+
+function applyEmailStatus_(id, emailStatus) {
+  id = String(id || '');
+  emailStatus = scrubText_(emailStatus, 120);
+  if (!id) return { ok: false, error: 'PO # is required.' };
+  var sh = sheet_();
+  var rowIndex = findRow_(sh, id);
+  if (!rowIndex) return { ok: false, error: 'Not found' };
+  var updatedAt = new Date().toISOString();
   sh.getRange(rowIndex, 12).setValue(emailStatus);
   sh.getRange(rowIndex, 13).setValue(updatedAt);
   patchPayload_(sh, rowIndex, { emailStatus: emailStatus, updatedAt: updatedAt });
-  return json_({ ok: true, id: id, emailStatus: emailStatus });
+  return { ok: true, id: id, emailStatus: emailStatus };
+}
+
+/**
+ * Email the PO to billing. Attachment bytes live only in the blobs passed
+ * to GmailApp.sendEmail. They are not saved to Drive, the sheet, or
+ * Script Properties, and they are cleared off the order before the status
+ * cell is updated.
+ */
+function sendPoEmail_(body) {
+  var order = (body && (body.order || body.po)) || {};
+  if (!order.id) return json_({ ok: false, error: 'PO # is required.' });
+  var mail;
+  try {
+    mail = buildOutgoingMail_(order);
+  } catch (err) {
+    return json_({ ok: false, error: safeMailError_(err) });
+  }
+  if (mail.tooLarge) return json_({ ok: false, error: 'Attachments are too large' });
+  // Drop the source data URLs before any sheet call. The blobs already
+  // hold the files that Gmail will attach.
+  order.photos = [];
+  order.signature = '';
+  try {
+    var options = {
+      htmlBody: mail.html,
+      replyTo: FROM_EMAIL,
+      name: 'Foxcrete Supply PO'
+    };
+    if (mail.attachments.length) options.attachments = mail.attachments;
+    var aliases = GmailApp.getAliases() || [];
+    var want = String(FROM_EMAIL).toLowerCase();
+    var hasAlias = false;
+    for (var i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || '').toLowerCase() === want) { hasAlias = true; break; }
+    }
+    if (hasAlias) options.from = FROM_EMAIL;
+    else Logger.log('Warning: ' + FROM_EMAIL + ' is not a Send-mail-as alias. Sending from the account that owns the deployment.');
+    GmailApp.sendEmail(BILLING_EMAIL, mail.subject, mail.text, options);
+  } catch (err) {
+    return json_({ ok: false, error: safeMailError_(err) });
+  }
+  mail.attachments = [];
+  var emailStatus = mail.photosAttached > 0 ? 'Emailed' : 'Emailed without photos';
+  var rowUpdated = markEmailStatus_(String(order.id), emailStatus);
+  return json_({
+    ok: true,
+    id: String(order.id),
+    emailStatus: emailStatus,
+    attached: mail.attachedCount,
+    photosAttached: mail.photosAttached,
+    omitted: !!mail.omitted,
+    rowUpdated: rowUpdated
+  });
+}
+
+function markEmailStatus_(id, emailStatus) {
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    lock.waitLock(20000);
+    locked = true;
+    var applied = applyEmailStatus_(id, emailStatus);
+    return !!(applied && applied.ok);
+  } catch (err) {
+    return false;
+  } finally {
+    if (locked) {
+      try { lock.releaseLock(); } catch (ignore) {}
+    }
+  }
+}
+
+function buildOutgoingMail_(order) {
+  var packed = collectMailBlobs_(order);
+  if (packed.tooLarge) return { tooLarge: true };
+  var fields = mailFields_(order);
+  return {
+    tooLarge: false,
+    subject: emailSubject_(order),
+    text: plainMail_(fields),
+    html: htmlMail_(order, fields),
+    attachments: packed.attachments,
+    attachedCount: packed.attachments.length,
+    photosAttached: packed.photosAttached,
+    omitted: packed.omitted
+  };
+}
+
+function collectMailBlobs_(order) {
+  var attachments = [];
+  var photosAttached = 0;
+  var omitted = false;
+  var total = 0;
+  var photos = Array.isArray(order.photos) ? order.photos : [];
+  var limit = Math.min(photos.length, 10);
+  var i;
+  for (i = 0; i < photos.length; i++) {
+    if (i >= limit) { omitted = true; break; }
+    var added = appendMailBlob_(attachments, photos[i], String(order.id) + '-photo-' + (i + 1), total);
+    if (added.tooLarge) return { tooLarge: true };
+    if (!added.blob) { omitted = true; continue; }
+    total = added.total;
+    photosAttached++;
+  }
+  if (order.signature) {
+    var sig = appendMailBlob_(attachments, order.signature, String(order.id) + '-signature', total);
+    if (sig.tooLarge) return { tooLarge: true };
+    if (!sig.blob) omitted = true;
+  }
+  return { tooLarge: false, attachments: attachments, photosAttached: photosAttached, omitted: omitted };
+}
+
+function appendMailBlob_(attachments, dataUrl, filename, total) {
+  if (dataUrlTooBig_(dataUrl)) return { tooLarge: true };
+  var blob = blobFromDataUrl_(dataUrl, filename);
+  if (!blob) return { blob: null, total: total };
+  var size = blob.getBytes().length;
+  if (size > MAX_EMAIL_ATTACH_BYTES || total + size > MAX_EMAIL_ATTACH_BYTES) return { tooLarge: true };
+  attachments.push(blob);
+  return { blob: blob, total: total + size };
+}
+
+function dataUrlTooBig_(dataUrl) {
+  var text = String(dataUrl || '');
+  var marker = text.indexOf('base64,');
+  if (marker === -1) return false;
+  return (text.length - marker - 7) > Math.ceil(MAX_EMAIL_ATTACH_BYTES * 4 / 3) + 16;
+}
+
+function blobFromDataUrl_(dataUrl, filename) {
+  var match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(dataUrl || ''));
+  if (!match) return null;
+  var type = match[1].toLowerCase();
+  if (type === 'image/jpg') type = 'image/jpeg';
+  var encoded = match[2].replace(/\s/g, '');
+  if (!encoded) return null;
+  var bytes;
+  try { bytes = Utilities.base64Decode(encoded); } catch (err) { return null; }
+  if (!bytes || !bytes.length) return null;
+  var ext = type === 'image/png' ? 'png' : (type === 'image/webp' ? 'webp' : 'jpg');
+  var name = String(filename || 'attachment');
+  if (!/\.[a-z0-9]+$/i.test(name)) name = name + '.' + ext;
+  return Utilities.newBlob(bytes, type, name);
+}
+
+function mailFields_(order) {
+  var fields = [
+    ['PO Number', String(order.id || '')],
+    ['Date/Time (CT)', formatCentral_(order.createdAt)],
+    ['Employee Name', oneLine_(order.employeeName, '—')],
+    ['Job / Customer Name', oneLine_(order.jobName, '—')],
+    ['Job Address / #', oneLine_(order.jobAddress, '—')],
+    ['PO Reference #', oneLine_(order.poRef, '—')],
+    ['Notes', order.notes ? String(order.notes) : '—'],
+    ['Line Items', lineItemsText_(order)],
+    ['Estimated Total', totalText_(order)],
+    ['Payment', 'No payment collected']
+  ];
+  if (order.attachmentNote) fields.push(['Attachment Note', String(order.attachmentNote)]);
+  return fields;
+}
+
+function emailSubject_(order) {
+  var amount = formatMoney_(order.total);
+  if (order.hasUnpricedItems) amount += ' + TBD';
+  var job = String(order.jobName || '').replace(/[\r\n]+/g, ' ').trim();
+  return 'Foxcrete Supply PO Request ' + String(order.id || '') + ' \u2014 ' + job + ' (' + amount + ')';
+}
+
+function plainMail_(fields) {
+  var lines = [];
+  for (var i = 0; i < fields.length; i++) lines.push(fields[i][0] + ': ' + fields[i][1]);
+  return lines.join('\n');
+}
+
+function htmlMail_(order, fields) {
+  var rows = '';
+  for (var i = 0; i < fields.length; i++) {
+    rows += '<tr><td style="padding:8px 12px;border:1px solid #e5e7eb;background:#f8fafc;font-weight:600;vertical-align:top;width:34%">'
+      + htmlEscape_(fields[i][0])
+      + '</td><td style="padding:8px 12px;border:1px solid #e5e7eb;vertical-align:top;white-space:pre-wrap">'
+      + htmlEscape_(fields[i][1])
+      + '</td></tr>';
+  }
+  return '<div style="font-family:Arial,Helvetica,sans-serif;color:#111827;max-width:640px">'
+    + '<div style="background:#2a3c6d;color:#ffffff;padding:14px 16px;border-radius:8px 8px 0 0">'
+    + '<div style="font-size:18px;font-weight:700">Foxcrete Supply PO Request</div>'
+    + '<div style="font-size:13px;opacity:0.9;margin-top:2px">' + htmlEscape_(emailSubject_(order)) + '</div>'
+    + '</div>'
+    + '<table style="border-collapse:collapse;width:100%;font-size:14px">' + rows + '</table>'
+    + '<p style="color:#4b5563;font-size:12px">No payment collected. Photos and the signature are attached when they fit.</p>'
+    + '</div>';
+}
+
+function lineItemsText_(order) {
+  var items = Array.isArray(order.items) ? order.items : [];
+  if (!items.length) return '—';
+  var lines = [];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i] || {};
+    var name = [it.name, it.variation].filter(Boolean).join(' \u2014 ');
+    var sku = it.custom ? 'Custom' : (it.sku || '—');
+    var unit = (it.price == null || it.price === '') ? 'TBD' : formatMoney_(it.price);
+    var line = (it.lineTotal == null || it.lineTotal === '') ? 'TBD' : formatMoney_(it.lineTotal);
+    lines.push((i + 1) + '. SKU ' + sku + ' | ' + name + ' | Qty ' + it.qty + ' | ' + unit + ' | ' + line);
+  }
+  return lines.join('\n');
+}
+
+function totalText_(order) {
+  var text = formatMoney_(order.total);
+  if (order.hasUnpricedItems) text += ' (plus items marked Price TBD)';
+  return text;
+}
+
+function formatCentral_(iso) {
+  var date = new Date(iso);
+  if (isNaN(date.getTime())) date = new Date();
+  return Utilities.formatDate(date, 'America/Chicago', 'MMM d, yyyy, h:mm a z');
+}
+
+function formatMoney_(n) {
+  var value = Math.round((Number(n) || 0) * 100) / 100;
+  var negative = value < 0;
+  var parts = Math.abs(value).toFixed(2).split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (negative ? '-$' : '$') + parts.join('.');
+}
+
+function oneLine_(value, fallback) {
+  var text = String(value == null ? '' : value).replace(/[\r\n]+/g, ' ').trim();
+  return text || fallback || '';
+}
+
+function htmlEscape_(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function safeMailError_(err) {
+  var message = String(err && err.message || err || '');
+  if (/too large|attachments? size|attachment size|size limit|exceeds the maximum|payload size|entity too large|larger than/i.test(message)) {
+    return 'Attachments are too large';
+  }
+  if (/permission/i.test(message)) return 'Email permission missing - authorize the script';
+  if (!message || message.length > 180 || message.indexOf('base64') !== -1 || message.indexOf('data:image') !== -1) {
+    return 'Email did not send.';
+  }
+  return message;
 }
 
 function sheet_() {
@@ -189,7 +500,44 @@ function sheet_() {
     sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
     sh.setFrozenRows(1);
   }
+  ensureArchivedHeader_(sh);
   return sh;
+}
+
+/** Append Archived after the last existing header. Never insert it earlier. */
+function ensureArchivedHeader_(sh) {
+  var lastCol = Math.max(sh.getLastColumn(), HEADERS.length);
+  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  var i;
+  for (i = 0; i < headers.length; i++) {
+    if (String(headers[i] || '').trim() === 'Archived') return i + 1;
+  }
+  var col = HEADERS.length + 1;
+  for (i = headers.length - 1; i >= 0; i--) {
+    if (String(headers[i] || '').trim()) {
+      col = i + 2;
+      break;
+    }
+  }
+  sh.getRange(1, col).setValue('Archived');
+  return col;
+}
+
+function writeArchivedCell_(sh, rowIndex, flag) {
+  if (!rowIndex) return;
+  sh.getRange(rowIndex, ensureArchivedHeader_(sh)).setValue(!!flag);
+}
+
+function isArchivedFlag_(value) {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0 || value == null || value === '') return false;
+  var text = String(value).trim().toLowerCase();
+  return text === 'true' || text === 'yes' || text === '1' || text === 'y';
+}
+
+function archivedFromCell_(cell, payloadFlag) {
+  if (cell === '' || cell == null) return isArchivedFlag_(payloadFlag);
+  return isArchivedFlag_(cell);
 }
 
 function findRow_(sh, id) {
@@ -207,7 +555,9 @@ function readOrders_() {
   var sh = sheet_();
   var last = sh.getLastRow();
   if (last < 2) return [];
-  var values = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  var archivedCol = ensureArchivedHeader_(sh);
+  var width = Math.max(HEADERS.length, archivedCol);
+  var values = sh.getRange(2, 1, last - 1, width).getValues();
   var orders = [];
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
@@ -215,10 +565,11 @@ function readOrders_() {
     var payload = {};
     try { payload = JSON.parse(String(row[13] || '{}')); } catch (err) { payload = {}; }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
-    // Live cells win for the three fields the office may edit in the sheet.
+    // Live cells win for the fields the office may edit in the sheet.
     var status = cellText_(row[2]) || payload.status || 'Pending';
     var emailStatus = cellText_(row[11]) || payload.emailStatus || '';
     var updatedAt = cellText_(row[12]) || payload.updatedAt || '';
+    var archived = archivedFromCell_(row[archivedCol - 1], payload.archived);
     orders.push({
       id: cellText_(row[0]),
       createdAt: cellText_(row[1]) || payload.createdAt || '',
@@ -232,6 +583,8 @@ function readOrders_() {
       notes: cellText_(row[10]) || payload.notes || '',
       emailStatus: emailStatus,
       updatedAt: updatedAt,
+      archived: archived,
+      archivedAt: archived ? scrubText_(payload.archivedAt, 80) : '',
       items: Array.isArray(payload.items) ? payload.items : [],
       hasUnpricedItems: !!payload.hasUnpricedItems,
       photoCount: Number(payload.photoCount || 0),
@@ -245,21 +598,21 @@ function readOrders_() {
 
 function rowFromOrder_(order) {
   var payloadObject = compactPayload_(order);
-  var payload = JSON.stringify(payloadObject);
+  var payload = sheetJson_(payloadObject);
   return [
-    String(order.id || ''),
-    String(order.createdAt || payloadObject.createdAt || ''),
-    String(order.status || 'Pending'),
-    String(order.employeeName || ''),
-    String(order.jobName || ''),
-    String(order.jobAddress || ''),
-    String(order.poRef || ''),
-    Number(order.itemCount || payloadObject.itemCount || 0),
-    Number(order.total || 0),
+    String(payloadObject.id || ''),
+    String(payloadObject.createdAt || ''),
+    String(payloadObject.status || 'Pending'),
+    String(payloadObject.employeeName || ''),
+    String(payloadObject.jobName || ''),
+    String(payloadObject.jobAddress || ''),
+    String(payloadObject.poRef || ''),
+    Number(payloadObject.itemCount || 0),
+    Number(payloadObject.total || 0),
     clip_(itemsSummary_(payloadObject), CELL_LIMIT),
-    clip_(String(order.notes || ''), CELL_LIMIT),
-    String(order.emailStatus || ''),
-    String(order.updatedAt || order.createdAt || ''),
+    scrubText_(payloadObject.notes, CELL_LIMIT),
+    String(payloadObject.emailStatus || ''),
+    String(payloadObject.updatedAt || payloadObject.createdAt || ''),
     payload
   ];
 }
@@ -269,8 +622,7 @@ function patchPayload_(sh, rowIndex, changes) {
   try { current = JSON.parse(String(sh.getRange(rowIndex, 14).getValue() || '{}')); } catch (err) { current = {}; }
   if (!current || typeof current !== 'object' || Array.isArray(current)) current = {};
   Object.keys(changes).forEach(function (key) { current[key] = changes[key]; });
-  var payload = JSON.stringify(compactPayload_(current));
-  sh.getRange(rowIndex, 14).setValue(payload);
+  sh.getRange(rowIndex, 14).setValue(sheetJson_(compactPayload_(current)));
 }
 
 /** Drop photo bytes and keep the JSON under the Sheets cell limit. */
@@ -280,9 +632,9 @@ function compactPayload_(order) {
   var hasSignature = !!(order && (order.hasSignature || (order.signature && String(order.signature).length)));
   var items = Array.isArray(order && order.items) ? order.items.map(function (it) {
     return {
-      name: clip_(it && it.name, 300),
-      variation: clip_(it && it.variation, 200),
-      sku: clip_(it && it.sku, 64),
+      name: scrubText_(it && it.name, 300),
+      variation: scrubText_(it && it.variation, 200),
+      sku: scrubText_(it && it.sku, 64),
       qty: it && it.qty,
       price: it && it.price != null ? it.price : null,
       lineTotal: it && it.lineTotal != null ? it.lineTotal : null,
@@ -290,22 +642,24 @@ function compactPayload_(order) {
     };
   }) : [];
   var compact = {
-    id: String(order && order.id || ''),
-    createdAt: String(order && order.createdAt || ''),
-    status: String(order && order.status || 'Pending'),
-    employeeName: clip_(order && order.employeeName, 120),
-    jobName: clip_(order && order.jobName, 200),
-    jobAddress: clip_(order && order.jobAddress, 300),
-    poRef: clip_(order && order.poRef, 100),
-    notes: clip_(order && order.notes, 4000),
+    id: scrubText_(order && order.id, 80),
+    createdAt: scrubText_(order && order.createdAt, 80),
+    status: scrubText_(order && order.status, 40) || 'Pending',
+    employeeName: scrubText_(order && order.employeeName, 120),
+    jobName: scrubText_(order && order.jobName, 200),
+    jobAddress: scrubText_(order && order.jobAddress, 300),
+    poRef: scrubText_(order && order.poRef, 100),
+    notes: scrubText_(order && order.notes, 4000),
     items: items,
     itemCount: Number(order && order.itemCount || items.reduce(function (sum, it) { return sum + (Number(it.qty) || 0); }, 0)),
     total: Number(order && order.total || 0),
     hasUnpricedItems: !!(order && order.hasUnpricedItems),
     photoCount: photoCount,
     hasSignature: hasSignature,
-    emailStatus: clip_(order && order.emailStatus, 120),
-    updatedAt: String(order && order.updatedAt || '')
+    emailStatus: scrubText_(order && order.emailStatus, 120),
+    updatedAt: scrubText_(order && order.updatedAt, 80),
+    archived: isArchivedFlag_(order && order.archived),
+    archivedAt: isArchivedFlag_(order && order.archived) ? scrubText_(order && order.archivedAt, 80) : ''
   };
   var json = JSON.stringify(compact);
   while (json.length > CELL_LIMIT && compact.items.length > 1) {
@@ -349,6 +703,24 @@ function numberOr_(value, fallback) {
 function clip_(value, max) {
   var text = value == null ? '' : String(value);
   return text.length > max ? text.slice(0, max) : text;
+}
+
+/** Never persist a photo or signature data URL in a sheet cell. */
+function scrubText_(value, max) {
+  var text = clip_(value, max);
+  if (text.indexOf('data:image') !== -1 || text.indexOf(';base64,') !== -1) return '';
+  return text;
+}
+
+function sheetJson_(compact) {
+  delete compact.photos;
+  delete compact.signature;
+  delete compact.attachments;
+  var payload = JSON.stringify(compact);
+  if (payload.indexOf('data:image') !== -1 || payload.indexOf(';base64,') !== -1) {
+    throw new Error('Refusing to store attachment bytes.');
+  }
+  return payload;
 }
 
 function json_(obj) {

@@ -23,6 +23,15 @@ const writePOs = (list) => {
   fs.renameSync(tmp, POS_FILE);
 };
 const str = (v, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const parseArchived = (value) => {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return null;
+};
+const withArchiveFlag = (po) => {
+  const archived = po.archived === true || po.archived === 'true' || po.archived === 1;
+  return { ...po, archived, archivedAt: po.archivedAt || '' };
+};
 const localStamp = (iso) => { const d = new Date(iso); const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
 const money = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -49,7 +58,7 @@ app.use('/uploads', express.static(UPLOADS, { maxAge: '7d' }));
 app.get('/catalog.json', (req, res) => res.sendFile(CATALOG_FILE));
 app.get('/api/catalog', (req, res) => res.sendFile(CATALOG_FILE));
 
-app.get('/api/pos', (req, res) => res.json(readPOs().sort((a, b) => b.createdAt.localeCompare(a.createdAt))));
+app.get('/api/pos', (req, res) => res.json(readPOs().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(withArchiveFlag)));
 
 app.get('/api/pos/export.csv', (req, res) => {
   const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -85,6 +94,8 @@ app.post('/api/pos', async (req, res) => {
     total: money(items.reduce((s, i) => s + (i.lineTotal || 0), 0)),
     hasUnpricedItems: items.some(i => i.price == null),
     photos, signature,
+    archived: false,
+    archivedAt: '',
   };
   list.push(po); writePOs(list);
   if (WEBHOOK) {
@@ -95,13 +106,29 @@ app.post('/api/pos', async (req, res) => {
 });
 
 app.patch('/api/pos/:id', (req, res) => {
-  const status = str((req.body || {}).status, 20);
-  if (!STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${STATUSES.join(', ')}` });
+  const body = req.body || {};
+  const touchesStatus = Object.prototype.hasOwnProperty.call(body, 'status');
+  const touchesArchived = Object.prototype.hasOwnProperty.call(body, 'archived');
+  if (!touchesStatus && !touchesArchived) return res.status(400).json({ error: `status must be one of ${STATUSES.join(', ')}` });
+  let status;
+  if (touchesStatus) {
+    status = str(body.status, 20);
+    if (!STATUSES.includes(status)) return res.status(400).json({ error: `status must be one of ${STATUSES.join(', ')}` });
+  }
+  const archived = touchesArchived ? parseArchived(body.archived) : null;
+  if (touchesArchived && archived === null) return res.status(400).json({ error: 'archived must be true or false' });
   const list = readPOs();
   const po = list.find(p => p.id === req.params.id);
   if (!po) return res.status(404).json({ error: 'Not found' });
-  po.status = status; po.updatedAt = new Date().toISOString();
-  writePOs(list); res.json(po);
+  const now = new Date().toISOString();
+  if (touchesStatus) po.status = status;
+  if (touchesArchived) {
+    po.archived = archived;
+    po.archivedAt = archived ? now : '';
+  }
+  po.updatedAt = now;
+  writePOs(list);
+  res.json(withArchiveFlag(po));
 });
 
 app.use(express.static(path.join(ROOT, 'public'), { extensions: ['html'] }));

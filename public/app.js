@@ -18,6 +18,12 @@
   const STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
   let serverMode = false;
 
+  function isArchived(po) {
+    if (!po) return false;
+    const value = po.archived;
+    return value === true || value === 'true' || value === 1 || value === '1';
+  }
+
   function readLocalPOs() {
     try {
       const list = JSON.parse(localStorage.getItem(LS_POS) || '[]');
@@ -129,11 +135,30 @@
   }
   function dropQueuedSheetOrder(id) { writeOutbox(readOutbox().filter(item => item.id !== id)); }
   function emailStatusLabel(result) {
-    if (!result) return '';
-    if (result.state === 'sent' && result.withFiles) return 'Emailed';
-    if (result.state === 'sent') return 'Emailed without photos';
-    if (result.state === 'activation') return 'Needs activation';
+    if (!result || result.state === 'timeout') return '';
+    if (result.state === 'sent') {
+      if (result.emailStatus === 'Emailed' || result.emailStatus === 'Emailed without photos') return result.emailStatus;
+      return result.withFiles ? 'Emailed' : 'Emailed without photos';
+    }
     return 'Email failed';
+  }
+  function rememberEmailStatus(po, label) {
+    if (!po || !label) return;
+    po.emailStatus = label;
+    try {
+      const list = readLocalPOs();
+      const saved = list.find(item => item.id === po.id);
+      if (saved) {
+        saved.emailStatus = label;
+        writeLocalPOs(list);
+      }
+      const queued = readOutbox();
+      const pending = queued.find(item => item.id === po.id);
+      if (pending) {
+        pending.emailStatus = label;
+        writeOutbox(queued);
+      }
+    } catch { /* the receipt still shows the email result */ }
   }
   function compactSheetOrder(po, emailStatus) {
     const items = (po.items || []).map(it => ({
@@ -162,6 +187,8 @@
       hasSignature: !!(po.signature || po.hasSignature),
       emailStatus: emailStatus || po.emailStatus || '',
       updatedAt: po.updatedAt || new Date().toISOString(),
+      archived: isArchived(po),
+      archivedAt: isArchived(po) ? String(po.archivedAt || '').slice(0, 80) : '',
     };
     let json = JSON.stringify(order);
     while (json.length > 45000 && order.items.length > 1) {
@@ -176,11 +203,11 @@
     if (json.length > 45000) order.notes = '';
     return order;
   }
-  async function postSheet(body) {
+  async function postJson(body, timeoutMs) {
     const url = await loadSheetConfig();
     if (!url) return { ok: false, skipped: true, message: '' };
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         method: 'POST',
@@ -191,12 +218,17 @@
       const text = await res.text();
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch { data = { ok: false, error: text.slice(0, 180) || 'Sync did not answer.' }; }
-      if (!res.ok || data.ok === false) return { ok: false, message: data.error || 'Sync did not save this PO.' };
+      if (!res.ok || data.ok === false) {
+        const message = data.error || data.message || (body && body.action === 'send_email' ? 'Email did not send.' : 'Sync did not save this PO.');
+        return { ok: false, message, tooLarge: /attachments are too large/i.test(String(message)), data };
+      }
       return { ok: true, data };
     } catch (e) {
-      return { ok: false, message: e.name === 'AbortError' ? 'Sync timed out.' : (e.message || 'Network error') };
+      const timeout = e.name === 'AbortError';
+      return { ok: false, timeout, message: timeout ? 'Sync timed out.' : (e.message || 'Network error') };
     } finally { clearTimeout(timer); }
   }
+  async function postSheet(body) { return postJson(body, 20000); }
   async function backupToSheet(po, emailResult) {
     const label = emailResult ? emailStatusLabel(emailResult) : (po.emailStatus || '');
     const order = compactSheetOrder(po, label);
@@ -214,6 +246,12 @@
     if (statusResult.ok || statusResult.skipped) return statusResult;
     if (/not found/i.test(statusResult.message || '')) return backupToSheet(po);
     return statusResult;
+  }
+  async function pushSheetArchive(po) {
+    const result = await postSheet({ action: 'archive', id: po.id, archived: isArchived(po) });
+    if (result.ok || result.skipped) return result;
+    if (/not found/i.test(result.message || '')) return backupToSheet(po);
+    return result;
   }
   async function parseCatalog(res) {
     if (!res || !res.ok) return null;
@@ -672,10 +710,13 @@
   ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => sig.addEventListener(ev, () => drawing = false));
   $('#sigClear').onclick = () => { sctx.clearRect(0, 0, sig.width, sig.height); signed = false; };
 
-  // ---------- email billing (FormSubmit, works on GitHub Pages with no API key) ----------
+  // ---------- email billing (Apps Script web app, same endpoint as the PO backup) ----------
   const BILLING = 'billing@foxcretesupply.com';
-  const FORMSUBMIT = 'https://formsubmit.co/ajax/' + BILLING;
+  // Decoded image bytes. Base64 makes the JSON larger. Gmail allows 25 MB of
+  // attachments and Apps Script accepts about 50 MB in a POST; staying near
+  // 3.5 MB keeps a phone request inside the 90s send timeout.
   const MAX_ATTACH_BYTES = Math.floor(3.5 * 1024 * 1024);
+  const EMAIL_TIMEOUT_MS = 90000;
 
   function emailSubject(po) {
     const money = po.hasUnpricedItems ? `${fmt(po.total)} + TBD` : fmt(po.total);
@@ -697,85 +738,137 @@
       return `${i + 1}. SKU ${sku} | ${name} | Qty ${it.qty} | ${unit} | ${line}`;
     }).join('\n');
   }
-  function dataUrlToFile(dataUrl, filename) {
-    const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl || '');
-    if (!m) return null;
-    let type = m[1].toLowerCase();
-    if (type === 'image/jpg') type = 'image/jpeg';
-    const bin = atob(m[2].replace(/\s/g, ''));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const ext = type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg';
-    const name = /\.[a-z0-9]+$/i.test(filename) ? filename : `${filename}.${ext}`;
-    return new File([bytes], name, { type });
+  function dataUrlByteSize(dataUrl) {
+    const m = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl || '');
+    if (!m) return -1;
+    const b64 = m[1].replace(/\s/g, '');
+    const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor(b64.length * 3 / 4) - pad);
   }
-  function collectAttachments(po) {
-    const wanted = [];
-    (po.photos || []).forEach((url, i) => {
-      const file = dataUrlToFile(url, `${po.id}-photo-${i + 1}`);
-      if (file) wanted.push(file);
+  function recompressDataUrl(dataUrl, maxEdge, quality) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const edge = Math.max(img.width, img.height) || 1;
+        const scale = Math.min(1, maxEdge / edge);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve('');
+      img.src = dataUrl;
     });
-    const sig = dataUrlToFile(po.signature, `${po.id}-signature`);
-    if (sig) wanted.push(sig);
-    const files = [];
-    let used = 0;
-    for (const file of wanted) {
-      if (used + file.size > MAX_ATTACH_BYTES) continue;
-      files.push(file);
-      used += file.size;
+  }
+  async function fitImage(dataUrl, budget) {
+    const size = dataUrlByteSize(dataUrl);
+    if (size < 0) return '';
+    if (size <= budget) return dataUrl;
+    const steps = [[1280, 0.72], [1024, 0.64], [800, 0.58], [640, 0.5], [480, 0.45]];
+    let current = dataUrl;
+    for (const [edge, quality] of steps) {
+      current = await recompressDataUrl(current, edge, quality);
+      if (!current) break;
+      const next = dataUrlByteSize(current);
+      if (next >= 0 && next <= budget) return current;
     }
-    return { files, omitted: files.length < wanted.length };
+    return '';
   }
-  function buildMailForm(po, files, note) {
-    const fd = new FormData();
-    fd.append('_subject', emailSubject(po));
-    fd.append('_template', 'table');
-    fd.append('_captcha', 'false');
-    fd.append('PO Number', po.id || '');
-    fd.append('Date/Time (CT)', formatCT(po.createdAt));
-    fd.append('Employee Name', po.employeeName || '');
-    fd.append('Job / Customer Name', po.jobName || '');
-    fd.append('Job Address / #', po.jobAddress || '—');
-    fd.append('PO Reference #', po.poRef || '—');
-    fd.append('Notes', po.notes || '—');
-    fd.append('Line Items', lineItemsText(po) || '—');
-    fd.append('Estimated Total', po.hasUnpricedItems ? `${fmt(po.total)} (plus items marked Price TBD)` : fmt(po.total));
-    fd.append('Payment', 'No payment collected');
-    if (note) fd.append('Attachment Note', note);
-    for (const file of files) fd.append('attachment', file, file.name);
-    return fd;
+  async function collectEmailImages(po) {
+    const photos = [];
+    let used = 0;
+    let omitted = false;
+    const incoming = (Array.isArray(po.photos) ? po.photos : []).filter(url => typeof url === 'string' && url.startsWith('data:image/')).slice(0, 10);
+    for (const url of incoming) {
+      const room = MAX_ATTACH_BYTES - used;
+      if (room < 256) { omitted = true; continue; }
+      const fitted = await fitImage(url, room);
+      const size = dataUrlByteSize(fitted);
+      if (!fitted || size < 0 || size > room) { omitted = true; continue; }
+      photos.push(fitted);
+      used += size;
+    }
+    let signature = (typeof po.signature === 'string' && po.signature.startsWith('data:image/')) ? po.signature : null;
+    if (signature) {
+      const room = MAX_ATTACH_BYTES - used;
+      const fitted = room >= 256 ? await fitImage(signature, room) : '';
+      const size = dataUrlByteSize(fitted);
+      if (!fitted || size < 0 || size > room) {
+        signature = null;
+        omitted = true;
+      } else {
+        signature = fitted;
+        used += size;
+      }
+    }
+    if (incoming.length > photos.length) omitted = true;
+    return { photos, signature, omitted };
   }
-  async function postFormSubmit(formData) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20000);
-    try {
-      const res = await fetch(FORMSUBMIT, { method: 'POST', headers: { Accept: 'application/json' }, body: formData, signal: ctrl.signal });
-      let data = {};
-      const text = await res.text().catch(() => '');
-      try { data = text ? JSON.parse(text) : {}; } catch { data = { message: text.slice(0, 300) }; }
-      const success = data.success === true || data.success === 'true';
-      const message = String(data.message || '');
-      return { ok: res.ok && success, activation: /activat/i.test(message), message };
-    } catch (e) {
-      return { ok: false, activation: false, message: e.name === 'AbortError' ? 'The email service timed out.' : (e.message || 'Network error') };
-    } finally { clearTimeout(timer); }
+  function attachmentNote(packed) {
+    if (!packed.omitted) return '';
+    if (packed.photos.length || packed.signature) return 'Some photos were left off to stay under the email size limit. They are still saved on this PO.';
+    return 'Photo and signature files could not be attached. They are still saved on this PO.';
+  }
+  function emailOrder(po, packed, note) {
+    return {
+      id: po.id,
+      createdAt: po.createdAt,
+      employeeName: po.employeeName || '',
+      jobName: po.jobName || '',
+      jobAddress: po.jobAddress || '',
+      poRef: po.poRef || '',
+      notes: po.notes || '',
+      items: (po.items || []).map(it => ({
+        name: it.name || '',
+        variation: it.variation || '',
+        sku: it.sku || '',
+        qty: it.qty,
+        price: it.price ?? null,
+        lineTotal: it.lineTotal ?? null,
+        custom: !!it.custom,
+      })),
+      itemCount: po.itemCount,
+      total: po.total,
+      hasUnpricedItems: !!po.hasUnpricedItems,
+      photos: packed.photos,
+      signature: packed.signature || null,
+      attachmentNote: note || '',
+    };
+  }
+  function sentResult(result, packed) {
+    const data = result.data || {};
+    const photosAttached = data.photosAttached == null ? packed.photos.length : Number(data.photosAttached) || 0;
+    return {
+      state: 'sent',
+      withFiles: photosAttached > 0,
+      omitted: !!(packed.omitted || data.omitted || (packed.photos.length > 0 && photosAttached === 0)),
+      emailStatus: data.emailStatus,
+      rowUpdated: data.rowUpdated !== false,
+    };
   }
   async function emailPO(po) {
-    const { files, omitted } = collectAttachments(po);
-    const sizeNote = omitted ? 'Some photos were left off to stay under the email size limit. They are still saved on this PO.' : '';
-    if (files.length) {
-      const withFiles = await postFormSubmit(buildMailForm(po, files, sizeNote));
-      if (withFiles.ok) return { state: 'sent', withFiles: true, omitted };
-      if (withFiles.activation) return { state: 'activation', message: withFiles.message };
-      const textOnly = await postFormSubmit(buildMailForm(po, [], 'Photo and signature files could not be attached. They are still saved on this PO.'));
-      if (textOnly.ok) return { state: 'sent', withFiles: false, omitted: true };
-      if (textOnly.activation) return { state: 'activation', message: textOnly.message };
-      return { state: 'failed', message: textOnly.message || withFiles.message };
+    const url = await loadSheetConfig();
+    if (!url) return { state: 'failed', message: 'Email is not set up yet. This PO is saved.' };
+    const packed = await collectEmailImages(po);
+    const first = await postJson({ action: 'send_email', order: emailOrder(po, packed, attachmentNote(packed)) }, EMAIL_TIMEOUT_MS);
+    if (first.timeout) return { state: 'timeout', message: 'The email may still be sending.' };
+    if (first.ok) return sentResult(first, packed);
+    const hadFiles = packed.photos.length > 0 || !!packed.signature;
+    if (first.tooLarge && hadFiles) {
+      const bare = { photos: [], signature: null, omitted: true };
+      const second = await postJson({
+        action: 'send_email',
+        order: emailOrder(po, bare, 'Photo and signature files could not be attached. They are still saved on this PO.'),
+      }, EMAIL_TIMEOUT_MS);
+      if (second.timeout) return { state: 'timeout', message: 'The email may still be sending.' };
+      if (second.ok) return sentResult(second, bare);
+      return { state: 'failed', message: second.message || first.message || 'Email did not send.' };
     }
-    const textOnly = await postFormSubmit(buildMailForm(po, [], sizeNote));
-    if (textOnly.ok) return { state: 'sent', withFiles: false, omitted };
-    if (textOnly.activation) return { state: 'activation', message: textOnly.message };
-    return { state: 'failed', message: textOnly.message };
+    return { state: 'failed', message: first.message || 'Email did not send.' };
   }
   function mailtoHref(po) {
     const body = [
@@ -794,6 +887,21 @@
     ].join('\n');
     return `mailto:${BILLING}?subject=${encodeURIComponent(emailSubject(po))}&body=${encodeURIComponent(body.slice(0, 1800))}`;
   }
+  function bindEmailRetry(po) {
+    const button = $('#retryEmail');
+    if (!button) return;
+    button.onclick = async () => {
+      button.disabled = true;
+      button.textContent = 'Sending…';
+      const next = await emailPO(po).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
+      const label = emailStatusLabel(next);
+      if (label) rememberEmailStatus(po, label);
+      paintEmailStatus(po, next);
+      if (sheetUrl && label && (next.state !== 'sent' || next.rowUpdated === false)) {
+        postSheet({ action: 'email_status', id: po.id, emailStatus: label });
+      }
+    };
+  }
   function paintEmailStatus(po, result) {
     const el = $('#emailStatus');
     if (!el) return;
@@ -807,8 +915,8 @@
       el.innerHTML = `Emailed to ${esc(BILLING)}${extra}`;
       return;
     }
-    const warn = result.state === 'activation'
-      ? `FormSubmit still needs its one-time activation click in ${esc(BILLING)}. This PO is saved. After that click, use Retry Email, or send it from your mail app.`
+    const warn = result.state === 'timeout'
+      ? `This PO is saved. The email to ${esc(BILLING)} may still be sending. Use Retry Email if it does not arrive.`
       : `This PO is saved, but the email to ${esc(BILLING)} did not send. ${esc(result.message || 'Check the connection and try again.')}`;
     el.className = 'email-status warn';
     el.innerHTML = `<div>${warn}</div>
@@ -816,13 +924,7 @@
         <button type="button" class="btn btn-amber" id="retryEmail">Retry Email</button>
         <a class="btn btn-ghost" id="openMail" href="${esc(mailtoHref(po))}">Open in Mail App</a>
       </div>`;
-    $('#retryEmail').onclick = async () => {
-      const b = $('#retryEmail');
-      b.disabled = true; b.textContent = 'Sending…';
-      const next = await emailPO(po).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
-      paintEmailStatus(po, next);
-      if (sheetUrl) postSheet({ action: 'email_status', id: po.id, emailStatus: emailStatusLabel(next) });
-    };
+    bindEmailRetry(po);
   }
   function paintSheetStatus(po, result) {
     const el = $('#sheetStatus');
@@ -871,13 +973,20 @@
       cart = []; saveCart(); ids.forEach(refreshCard);
       photos = []; renderPhotos(); sctx.clearRect(0, 0, sig.width, sig.height); signed = false;
       f.reset(); f.employeeName.value = data.employeeName;
-      btn.textContent = 'Emailing billing…';
+      btn.textContent = 'Syncing…';
       // Express stores photos as /uploads paths. Keep the compressed data URLs so the email and Retry can attach them.
       const mailed = { ...po, photos: body.photos, signature: body.signature };
+      const sheetResult = await backupToSheet(mailed).catch(e => ({ ok: false, message: e.message || 'Network error' }));
+      btn.textContent = 'Emailing billing…';
       const emailResult = await emailPO(mailed).catch(e => ({ state: 'failed', message: e.message || 'Email did not send.' }));
-      mailed.emailStatus = emailStatusLabel(emailResult);
-      btn.textContent = 'Syncing…';
-      const sheetResult = await backupToSheet(mailed, emailResult).catch(e => ({ ok: false, message: e.message || 'Network error' }));
+      const label = emailStatusLabel(emailResult);
+      if (label) {
+        mailed.emailStatus = label;
+        rememberEmailStatus(mailed, label);
+        if (emailResult.state !== 'sent' || emailResult.rowUpdated === false) {
+          await postSheet({ action: 'email_status', id: mailed.id, emailStatus: label });
+        }
+      }
       close('cartDrawer'); showReceipt(mailed, emailResult, sheetResult);
     } catch (ex) { err.textContent = ex.message; err.classList.remove('hidden'); }
     finally { btn.disabled = false; btn.textContent = 'Submit Purchase Order Request'; }
@@ -969,7 +1078,7 @@
     const when = p.createdAt ? new Date(p.createdAt) : null;
     const bits = [
       p.id, p.status, p.employeeName, p.jobName, p.jobAddress, p.poRef, p.notes,
-      p.emailStatus, p.createdAt, p.updatedAt,
+      p.emailStatus, p.createdAt, p.updatedAt, isArchived(p) ? 'archived' : '', p.archivedAt,
       when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : '',
     ];
     for (const it of p.items || []) bits.push(it.name, it.variation, it.sku, it.gtin, it.qty, it.price, it.lineTotal, it.price != null ? fmt(it.price) : '', it.lineTotal != null ? fmt(it.lineTotal) : '');
@@ -981,25 +1090,45 @@
     if (clear) clear.classList.toggle('hidden', !String(value || '').trim());
     if (poCache.length || $('#poList')) renderPOs();
   }
+  function archiveButton(p, slot) {
+    const archived = isArchived(p);
+    const label = archived ? 'Unarchive' : 'Archive';
+    return `<button type="button" class="po-archive" data-archive="${archived ? 'false' : 'true'}" data-archive-slot="${slot}">${label}</button>`;
+  }
+  function archiveStamp(p) {
+    if (!isArchived(p) || !p.archivedAt) return '';
+    const when = new Date(p.archivedAt);
+    if (Number.isNaN(when.getTime())) return '';
+    return `<div class="po-sub">Archived ${esc(when.toLocaleString())}</div>`;
+  }
   function renderPOs() {
     const terms = poQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const list = poCache.filter(p => (!poStatusFilter || p.status === poStatusFilter) && terms.every(term => poSearchText(p).includes(term)));
+    const archivedView = poStatusFilter === 'archive';
+    const list = poCache.filter(p => {
+      const archived = isArchived(p);
+      if (archivedView ? !archived : archived) return false;
+      if (!archivedView && poStatusFilter && p.status !== poStatusFilter) return false;
+      return terms.every(term => poSearchText(p).includes(term));
+    });
     const countEl = $('#poResultCount');
     if (countEl) {
       countEl.classList.toggle('hidden', !terms.length);
       countEl.textContent = terms.length ? `${list.length.toLocaleString()} matching purchase order${list.length === 1 ? '' : 's'}` : '';
     }
+    const empty = terms.length ? 'No matching purchase orders' : (archivedView ? 'No archived purchase orders.' : 'No purchase order requests yet.');
     $('#poList').innerHTML = list.length ? list.map(p => `<div class="po" data-po="${esc(p.id)}">
-      <div class="po-head"><div><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
-      <div><div class="po-total">${fmt(p.total)}</div><div style="text-align:right">${statusBadge(p.status)}</div><div class="po-sub" style="text-align:right">${p.itemCount} items</div></div></div>
+      <div class="po-head"><div class="po-main"><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
+      <div class="po-side"><div class="po-total">${fmt(p.total)}</div><div>${statusBadge(p.status)}</div><div class="po-sub">${p.itemCount} items</div>${archiveButton(p, 'list')}</div></div>
       <div class="po-body">
         ${p.jobAddress ? `<div class="po-sub">Job: ${esc(p.jobAddress)}</div>` : ''}${p.poRef ? `<div class="po-sub">PO Ref: ${esc(p.poRef)}</div>` : ''}${p.notes ? `<div class="po-sub">Notes: ${esc(p.notes)}</div>` : ''}
         ${poItemsTable(p)}
         ${((p.photos && p.photos.length) || p.signature) ? `<div class="po-photos">${(p.photos || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="photo"></a>`).join('')}${p.signature ? `<img class="sig" src="${p.signature}" alt="signature">` : ''}</div>` : ''}
         ${(!p.photos || !p.photos.length) && (p.photoCount || p.hasSignature) ? `<div class="po-sub">${p.photoCount ? `${p.photoCount} photo${p.photoCount === 1 ? '' : 's'} on the original submission` : ''}${p.hasSignature ? `${p.photoCount ? ' · ' : ''}signature on file` : ''}</div>` : ''}
+        ${archiveStamp(p)}
         ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not synced yet.</div>' : ''}
         <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
-      </div></div>`).join('') : `<div class="empty">${terms.length ? 'No matching purchase orders' : 'No purchase order requests yet.'}</div>`;
+        <div class="po-detail-archive">${archiveButton(p, 'detail')}</div>
+      </div></div>`).join('') : `<div class="empty">${empty}</div>`;
   }
   async function setStatus(id, status) {
     if (!STATUSES.includes(status)) return toast('Update failed', true);
@@ -1030,6 +1159,39 @@
       postSheet({ action: 'status', id, status });
     }
     toast(`${id} → ${status}`);
+  }
+  async function setArchived(id, archived) {
+    const want = !!archived;
+    if (want && !window.confirm(`Archive ${id}? It keeps its current status and moves to Archive.`)) return;
+    let po;
+    if (serverMode) {
+      const res = await fetch('/api/pos/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: want }) });
+      if (!res.ok) return toast('Update failed', true);
+      po = await res.json();
+    } else {
+      const list = readLocalPOs();
+      po = list.find(p => p.id === id) || poCache.find(p => p.id === id);
+      if (!po) return toast('Update failed', true);
+      const now = new Date().toISOString();
+      po.archived = want;
+      po.archivedAt = want ? now : '';
+      po.updatedAt = now;
+      if (list.some(item => item.id === id)) writeLocalPOs(list.map(item => item.id === id ? po : item));
+    }
+    const i = poCache.findIndex(p => p.id === id);
+    if (i >= 0) poCache[i] = { ...poCache[i], ...po, archived: isArchived(po), archivedAt: po.archivedAt || '', updatedAt: po.updatedAt };
+    renderPOs();
+    if (sheetUrl && !serverMode) {
+      const sheetResult = await pushSheetArchive(i >= 0 ? poCache[i] : po);
+      if (!sheetResult.ok && !sheetResult.skipped) {
+        setSyncBanner(false);
+        return toast('Sync unsuccessful', true);
+      }
+      setSyncBanner(true);
+    } else if (sheetUrl) {
+      postSheet({ action: 'archive', id, archived: want });
+    }
+    toast(want ? `${id} archived` : `${id} unarchived`);
   }
 
   // ---------- QR labels ----------
@@ -1095,7 +1257,10 @@
   $('#poSearchGo').onclick = () => { clearTimeout(poSearchTimer); setPoQuery($('#poSearch').value); };
   $('#poSearchClear').onclick = () => { $('#poSearch').value = ''; setPoQuery(''); $('#poSearch').focus(); };
   $('#poList').onclick = e => {
-    const s = e.target.closest('[data-status]'); const po = e.target.closest('[data-po]');
+    const po = e.target.closest('[data-po]');
+    const archiveBtn = e.target.closest('[data-archive]');
+    if (archiveBtn && po) return setArchived(po.dataset.po, archiveBtn.dataset.archive === 'true');
+    const s = e.target.closest('[data-status]');
     if (s && po) return setStatus(po.dataset.po, s.dataset.status);
     if (e.target.closest('.po-head')) po.classList.toggle('open');
   };
@@ -1113,6 +1278,6 @@
   if ('serviceWorker' in navigator && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs, emailPO, compactSheetOrder, loadSheetConfig }; // test hook
+  window.FX = { lookupCode, addToCart, cart: () => cart, serverMode: () => serverMode, readLocalPOs, emailPO, compactSheetOrder, loadSheetConfig, emailTimeoutMs: EMAIL_TIMEOUT_MS }; // test hook
   loadCatalog().catch(e => { $('#productList').innerHTML = `<div class="empty">Failed to load catalog: ${esc(e.message)}</div>`; });
 })();
