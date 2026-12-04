@@ -10,14 +10,31 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  // Never deliver a real message to billing@ during this UI check.
+  // Never deliver a real message to billing@ or write a real PO row during this UI check.
   const emailCalls = [];
-  await page.route('https://formsubmit.co/**', async (route) => {
+  let formsubmitHits = 0;
+  await page.route('https://formsubmit.co/**', route => { formsubmitHits += 1; return route.abort(); });
+  await page.route('https://script.google.com/**', async (route) => {
     const req = route.request();
-    const buf = req.postDataBuffer();
-    const raw = buf ? buf.toString('latin1') : '';
-    emailCalls.push({ url: req.url(), method: req.method(), raw, hasFile: /filename=/.test(raw) });
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: 'true', message: 'Mocked. No email was sent.' }) });
+    if (req.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, orders: [], pinned: [] }) });
+      return;
+    }
+    const raw = req.postData() || '';
+    let body = {};
+    try { body = JSON.parse(raw); } catch { body = {}; }
+    emailCalls.push({ url: req.url(), method: req.method(), type: req.headers()['content-type'] || '', raw, body });
+    if (body.action === 'send_email') {
+      const order = body.order || {};
+      const photos = Array.isArray(order.photos) ? order.photos.length : 0;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, emailStatus: photos ? 'Emailed' : 'Emailed without photos', photosAttached: photos, attached: photos + (order.signature ? 1 : 0), rowUpdated: true }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
   });
   await page.goto(BASE); await page.waitForSelector('.card');
   ok((await page.textContent('#resultCount')).includes('1,756'), 'catalog loaded 1,756 items');
@@ -78,13 +95,16 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await page.click('#submitPO'); await page.waitForSelector('#receiptModal.open');
   const rid = (await page.textContent('#receiptModal .po-id')).trim(); ok(/^PO-\d{8}-\d{3}$/.test(rid), 'receipt shown: ' + rid);
   ok((await page.textContent('#emailStatus')).includes('Emailed to billing@foxcretesupply.com'), 'receipt says the PO was emailed');
-  ok(emailCalls.length === 1 && emailCalls[0].url === 'https://formsubmit.co/ajax/billing@foxcretesupply.com' && emailCalls[0].method === 'POST', 'FormSubmit mocked at the billing endpoint');
-  const mail = emailCalls[0].raw;
-  ok(mail.includes('name="_subject"') && mail.includes(rid) && mail.includes('Smith Patio') && mail.includes('$'), 'subject has PO number, job, and total');
-  ok(mail.includes('name="_template"') && (mail.includes('\r\ntable\r\n') || mail.includes('\ntable\n')), 'table template');
-  ok(mail.includes('name="_captcha"') && mail.includes('false'), 'captcha disabled');
-  ok(['PO Number', 'Date/Time (CT)', 'Employee Name', 'Job / Customer Name', 'Job Address / #', 'PO Reference #', 'Notes', 'Line Items', 'Estimated Total'].every(f => mail.includes(`name="${f}"`)), 'structured PO fields present');
-  ok(mail.includes(`filename="${rid}-photo-1.jpg"`) && mail.includes(`filename="${rid}-signature.png"`), 'photo and signature attached');
+  const emails = emailCalls.filter(call => call.body.action === 'send_email');
+  ok(formsubmitHits === 0, 'FormSubmit is not used');
+  ok(emails.length === 1 && /script\.google\.com/.test(emails[0].url) && emails[0].method === 'POST', 'email posts once to the Apps Script web app');
+  ok(/text\/plain/i.test(emails[0].type), 'email uses text/plain JSON');
+  const mailed = emails[0].body.order;
+  ok(mailed.id === rid && mailed.jobName.includes('Smith Patio') && typeof mailed.total === 'number', 'email payload has the PO number, job, and total');
+  ok(Array.isArray(mailed.photos) && mailed.photos[0].startsWith('data:image/') && String(mailed.signature || '').startsWith('data:image/'), 'photo and signature are data URLs on the email');
+  ok(['employeeName', 'jobAddress', 'poRef', 'notes', 'items', 'createdAt'].every(key => mailed[key] != null && mailed[key] !== ''), 'PO fields are included for the email');
+  const creates = emailCalls.filter(call => call.body.action === 'create');
+  ok(creates.length >= 1 && creates.every(call => !call.raw.includes('data:image')), 'the saved row has no photo bytes');
   await shot(page, 'po_receipt.png');
   await page.click('#receiptModal .btn.big');
   ok((await page.isHidden('#cartBar')), 'cart cleared after submit');

@@ -1,4 +1,4 @@
-// Google Sheet backup checks. FormSubmit and the Apps Script URL are intercepted.
+// PO backup checks. The Apps Script URL is intercepted, including the email action.
 const { chromium } = require('playwright-core');
 const path = require('path');
 const BASE = process.argv[2] || 'http://127.0.0.1:8765/foxcrete-supply-po/';
@@ -17,11 +17,11 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
     contentType: 'application/json',
     body: JSON.stringify({ webAppUrl: SHEET }),
   }));
-  await page.route('https://formsubmit.co/**', route => route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ success: 'true', message: 'Mocked. No email was sent.' }),
-  }));
+  let formsubmitHits = 0;
+  await page.route('https://formsubmit.co/**', route => {
+    formsubmitHits += 1;
+    return route.abort();
+  });
   await page.route(SHEET + '**', async route => {
     const req = route.request();
     if (req.method() === 'GET') {
@@ -31,6 +31,22 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
     const raw = req.postData() || '';
     const body = JSON.parse(raw);
     posts.push({ type: req.headers()['content-type'] || '', body, raw });
+    if (body.action === 'send_email') {
+      const order = body.order || {};
+      const photos = Array.isArray(order.photos) ? order.photos.length : 0;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          emailStatus: photos ? 'Emailed' : 'Emailed without photos',
+          photosAttached: photos,
+          attached: photos + (order.signature ? 1 : 0),
+          rowUpdated: sheetMode !== 'fail',
+        }),
+      });
+      return;
+    }
     if (sheetMode === 'fail') {
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'sheet down' }) });
       return;
@@ -106,6 +122,10 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   ok((await page.locator('#sheetStatus').innerText()).includes('Sync unsuccessful'), 'failed sync says Sync unsuccessful: ' + (await page.locator('#sheetStatus').innerText()));
   ok((await page.textContent('#retrySheet')) === 'Retry Sync', 'retry button is Retry Sync');
   ok((await page.textContent('#emailStatus')).includes('Emailed to billing@foxcretesupply.com'), 'billing email still sends');
+  ok(formsubmitHits === 0, 'FormSubmit is not called');
+  const mailed = posts.find(call => call.body.action === 'send_email');
+  ok(!!mailed && /text\/plain/i.test(mailed.type), 'email posts text/plain JSON to the web app');
+  ok(!!mailed && Array.isArray(mailed.body.order.photos) && String(mailed.body.order.photos[0] || '').startsWith('data:image/'), 'email payload carries the photo data URL');
 
   sheetMode = 'ok';
   const beforeRetry = posts.length;
