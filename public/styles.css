@@ -120,8 +120,15 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .chip{border:2px solid var(--navy);background:#fff;color:var(--navy);border-radius:999px;padding:8px 14px;font-weight:700;min-height:40px}.chip.active{background:var(--navy);color:#fff}
 .po{background:#fff;border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;overflow:hidden}
 .po-head{padding:12px;display:flex;justify-content:space-between;gap:10px;cursor:pointer}
+.po-main{min-width:0}
+.po-side{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:0 0 auto}
+.po-side .po-sub{text-align:right}
 .po-id{font-weight:900;font-family:ui-monospace,Menlo,monospace}.po-sub{font-size:13px;color:var(--muted)}
 .po-total{font-weight:900;font-size:18px;text-align:right}
+.po-archive{font-family:inherit;line-height:1.1;border:2px solid var(--navy);background:#fff;color:var(--navy);border-radius:999px;padding:8px 14px;font-weight:800;min-height:40px;font-size:14px;cursor:pointer}
+.po-archive:active{background:#e7ebf4}
+.po-detail-archive{margin-top:10px}
+.po-detail-archive .po-archive{width:100%}
 .st{display:inline-block;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;margin-top:4px}
 /* Reviewed is no longer selectable. The badge stays so older saved POs still render. */
 .st-Pending{background:#fef3c7;color:#92400e}.st-Reviewed{background:#dbeafe;color:#1e40af}.st-Staging{background:#ede9fe;color:#5b21b6}.st-Billed{background:#dcfce7;color:#166534}.st-Paid{background:#2a3c6d;color:#fff}
@@ -162,4 +169,5 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
   .cart-bar .btn:hover{background:#e7ebf4;color:var(--navy)}
   .chip:hover{background:#e7ebf4}
   .chip.active:hover{background:var(--navy-hover);color:#fff}
+  .po-archive:hover{background:#e7ebf4}
 }

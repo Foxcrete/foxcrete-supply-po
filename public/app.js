@@ -18,6 +18,12 @@
   const STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
   let serverMode = false;
 
+  function isArchived(po) {
+    if (!po) return false;
+    const value = po.archived;
+    return value === true || value === 'true' || value === 1 || value === '1';
+  }
+
   function readLocalPOs() {
     try {
       const list = JSON.parse(localStorage.getItem(LS_POS) || '[]');
@@ -181,6 +187,8 @@
       hasSignature: !!(po.signature || po.hasSignature),
       emailStatus: emailStatus || po.emailStatus || '',
       updatedAt: po.updatedAt || new Date().toISOString(),
+      archived: isArchived(po),
+      archivedAt: isArchived(po) ? String(po.archivedAt || '').slice(0, 80) : '',
     };
     let json = JSON.stringify(order);
     while (json.length > 45000 && order.items.length > 1) {
@@ -238,6 +246,12 @@
     if (statusResult.ok || statusResult.skipped) return statusResult;
     if (/not found/i.test(statusResult.message || '')) return backupToSheet(po);
     return statusResult;
+  }
+  async function pushSheetArchive(po) {
+    const result = await postSheet({ action: 'archive', id: po.id, archived: isArchived(po) });
+    if (result.ok || result.skipped) return result;
+    if (/not found/i.test(result.message || '')) return backupToSheet(po);
+    return result;
   }
   async function parseCatalog(res) {
     if (!res || !res.ok) return null;
@@ -1064,7 +1078,7 @@
     const when = p.createdAt ? new Date(p.createdAt) : null;
     const bits = [
       p.id, p.status, p.employeeName, p.jobName, p.jobAddress, p.poRef, p.notes,
-      p.emailStatus, p.createdAt, p.updatedAt,
+      p.emailStatus, p.createdAt, p.updatedAt, isArchived(p) ? 'archived' : '', p.archivedAt,
       when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : '',
     ];
     for (const it of p.items || []) bits.push(it.name, it.variation, it.sku, it.gtin, it.qty, it.price, it.lineTotal, it.price != null ? fmt(it.price) : '', it.lineTotal != null ? fmt(it.lineTotal) : '');
@@ -1076,25 +1090,45 @@
     if (clear) clear.classList.toggle('hidden', !String(value || '').trim());
     if (poCache.length || $('#poList')) renderPOs();
   }
+  function archiveButton(p, slot) {
+    const archived = isArchived(p);
+    const label = archived ? 'Unarchive' : 'Archive';
+    return `<button type="button" class="po-archive" data-archive="${archived ? 'false' : 'true'}" data-archive-slot="${slot}">${label}</button>`;
+  }
+  function archiveStamp(p) {
+    if (!isArchived(p) || !p.archivedAt) return '';
+    const when = new Date(p.archivedAt);
+    if (Number.isNaN(when.getTime())) return '';
+    return `<div class="po-sub">Archived ${esc(when.toLocaleString())}</div>`;
+  }
   function renderPOs() {
     const terms = poQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const list = poCache.filter(p => (!poStatusFilter || p.status === poStatusFilter) && terms.every(term => poSearchText(p).includes(term)));
+    const archivedView = poStatusFilter === 'archive';
+    const list = poCache.filter(p => {
+      const archived = isArchived(p);
+      if (archivedView ? !archived : archived) return false;
+      if (!archivedView && poStatusFilter && p.status !== poStatusFilter) return false;
+      return terms.every(term => poSearchText(p).includes(term));
+    });
     const countEl = $('#poResultCount');
     if (countEl) {
       countEl.classList.toggle('hidden', !terms.length);
       countEl.textContent = terms.length ? `${list.length.toLocaleString()} matching purchase order${list.length === 1 ? '' : 's'}` : '';
     }
+    const empty = terms.length ? 'No matching purchase orders' : (archivedView ? 'No archived purchase orders.' : 'No purchase order requests yet.');
     $('#poList').innerHTML = list.length ? list.map(p => `<div class="po" data-po="${esc(p.id)}">
-      <div class="po-head"><div><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
-      <div><div class="po-total">${fmt(p.total)}</div><div style="text-align:right">${statusBadge(p.status)}</div><div class="po-sub" style="text-align:right">${p.itemCount} items</div></div></div>
+      <div class="po-head"><div class="po-main"><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
+      <div class="po-side"><div class="po-total">${fmt(p.total)}</div><div>${statusBadge(p.status)}</div><div class="po-sub">${p.itemCount} items</div>${archiveButton(p, 'list')}</div></div>
       <div class="po-body">
         ${p.jobAddress ? `<div class="po-sub">Job: ${esc(p.jobAddress)}</div>` : ''}${p.poRef ? `<div class="po-sub">PO Ref: ${esc(p.poRef)}</div>` : ''}${p.notes ? `<div class="po-sub">Notes: ${esc(p.notes)}</div>` : ''}
         ${poItemsTable(p)}
         ${((p.photos && p.photos.length) || p.signature) ? `<div class="po-photos">${(p.photos || []).map(u => `<a href="${u}" target="_blank"><img src="${u}" alt="photo"></a>`).join('')}${p.signature ? `<img class="sig" src="${p.signature}" alt="signature">` : ''}</div>` : ''}
         ${(!p.photos || !p.photos.length) && (p.photoCount || p.hasSignature) ? `<div class="po-sub">${p.photoCount ? `${p.photoCount} photo${p.photoCount === 1 ? '' : 's'} on the original submission` : ''}${p.hasSignature ? `${p.photoCount ? ' · ' : ''}signature on file` : ''}</div>` : ''}
+        ${archiveStamp(p)}
         ${sheetUrl && p.sheetSynced === false ? '<div class="po-sub">Not synced yet.</div>' : ''}
         <div class="seg">${STATUSES.map(s => `<button data-status="${s}" class="${p.status === s ? 'on' : ''}">${s}</button>`).join('')}</div>
-      </div></div>`).join('') : `<div class="empty">${terms.length ? 'No matching purchase orders' : 'No purchase order requests yet.'}</div>`;
+        <div class="po-detail-archive">${archiveButton(p, 'detail')}</div>
+      </div></div>`).join('') : `<div class="empty">${empty}</div>`;
   }
   async function setStatus(id, status) {
     if (!STATUSES.includes(status)) return toast('Update failed', true);
@@ -1125,6 +1159,39 @@
       postSheet({ action: 'status', id, status });
     }
     toast(`${id} → ${status}`);
+  }
+  async function setArchived(id, archived) {
+    const want = !!archived;
+    if (want && !window.confirm(`Archive ${id}? It keeps its current status and moves to Archive.`)) return;
+    let po;
+    if (serverMode) {
+      const res = await fetch('/api/pos/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived: want }) });
+      if (!res.ok) return toast('Update failed', true);
+      po = await res.json();
+    } else {
+      const list = readLocalPOs();
+      po = list.find(p => p.id === id) || poCache.find(p => p.id === id);
+      if (!po) return toast('Update failed', true);
+      const now = new Date().toISOString();
+      po.archived = want;
+      po.archivedAt = want ? now : '';
+      po.updatedAt = now;
+      if (list.some(item => item.id === id)) writeLocalPOs(list.map(item => item.id === id ? po : item));
+    }
+    const i = poCache.findIndex(p => p.id === id);
+    if (i >= 0) poCache[i] = { ...poCache[i], ...po, archived: isArchived(po), archivedAt: po.archivedAt || '', updatedAt: po.updatedAt };
+    renderPOs();
+    if (sheetUrl && !serverMode) {
+      const sheetResult = await pushSheetArchive(i >= 0 ? poCache[i] : po);
+      if (!sheetResult.ok && !sheetResult.skipped) {
+        setSyncBanner(false);
+        return toast('Sync unsuccessful', true);
+      }
+      setSyncBanner(true);
+    } else if (sheetUrl) {
+      postSheet({ action: 'archive', id, archived: want });
+    }
+    toast(want ? `${id} archived` : `${id} unarchived`);
   }
 
   // ---------- QR labels ----------
@@ -1190,7 +1257,10 @@
   $('#poSearchGo').onclick = () => { clearTimeout(poSearchTimer); setPoQuery($('#poSearch').value); };
   $('#poSearchClear').onclick = () => { $('#poSearch').value = ''; setPoQuery(''); $('#poSearch').focus(); };
   $('#poList').onclick = e => {
-    const s = e.target.closest('[data-status]'); const po = e.target.closest('[data-po]');
+    const po = e.target.closest('[data-po]');
+    const archiveBtn = e.target.closest('[data-archive]');
+    if (archiveBtn && po) return setArchived(po.dataset.po, archiveBtn.dataset.archive === 'true');
+    const s = e.target.closest('[data-status]');
     if (s && po) return setStatus(po.dataset.po, s.dataset.status);
     if (e.target.closest('.po-head')) po.classList.toggle('open');
   };

@@ -29,6 +29,12 @@
  * update, Deploy → Manage deployments → pencil → Version: New version
  * → Deploy, and authorize the Gmail send scope once. Scopes live in
  * scripts/appsscript.json — merge oauthScopes into this project's manifest.
+ *
+ * doPost action "archive" takes {id, archived: true|false}. It appends an
+ * Archived column after the existing columns when that header is missing
+ * (columns A–N stay put), writes the flag there, patches archived and
+ * archivedAt in the payload JSON, and updates Updated At. Status is left
+ * as it is, and the row is not deleted.
  */
 var SPREADSHEET_ID = '1JNgf_swcv5gWQY5OQpfcSdqAbn7NukDdIC8bg9sSxK8';
 var TAB_NAME = 'PURCHASE ORDER';
@@ -90,6 +96,7 @@ function doPost(e) {
     lock.waitLock(20000);
     if (action === 'create') return createOrder_(body.order || body.po || {});
     if (action === 'status') return updateStatus_(body.id, body.status);
+    if (action === 'archive') return updateArchive_(body.id, body.archived);
     if (action === 'email_status') return updateEmailStatus_(body.id, body.emailStatus);
     if (action === 'set_pins') return setPins_(body.pinned);
     if (action === 'sync_stock') return syncStock_();
@@ -165,8 +172,13 @@ function createOrder_(order) {
   var sh = sheet_();
   var row = rowFromOrder_(order);
   var existing = findRow_(sh, order.id);
+  var rowIndex = existing;
   if (existing) sh.getRange(existing, 1, 1, HEADERS.length).setValues([row]);
-  else sh.appendRow(row);
+  else {
+    sh.appendRow(row);
+    rowIndex = sh.getLastRow();
+  }
+  writeArchivedCell_(sh, rowIndex, isArchivedFlag_(order.archived));
   return json_({ ok: true, id: String(order.id) });
 }
 
@@ -183,6 +195,22 @@ function updateStatus_(id, status) {
   sh.getRange(rowIndex, 13).setValue(updatedAt);
   patchPayload_(sh, rowIndex, { status: status, updatedAt: updatedAt });
   return json_({ ok: true, id: id, status: status });
+}
+
+function updateArchive_(id, archived) {
+  id = String(id || '');
+  if (!id) return json_({ ok: false, error: 'PO # is required.' });
+  var flag = archived === true || archived === 'true' ? true : (archived === false || archived === 'false' ? false : null);
+  if (flag === null) return json_({ ok: false, error: 'archived must be true or false.' });
+  var sh = sheet_();
+  var rowIndex = findRow_(sh, id);
+  if (!rowIndex) return json_({ ok: false, error: 'Not found' });
+  var updatedAt = new Date().toISOString();
+  var archivedAt = flag ? updatedAt : '';
+  writeArchivedCell_(sh, rowIndex, flag);
+  sh.getRange(rowIndex, 13).setValue(updatedAt);
+  patchPayload_(sh, rowIndex, { archived: flag, archivedAt: archivedAt, updatedAt: updatedAt });
+  return json_({ ok: true, id: id, archived: flag, archivedAt: archivedAt, updatedAt: updatedAt });
 }
 
 function updateEmailStatus_(id, emailStatus) {
@@ -454,7 +482,44 @@ function sheet_() {
     sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
     sh.setFrozenRows(1);
   }
+  ensureArchivedHeader_(sh);
   return sh;
+}
+
+/** Append Archived after the last existing header. Never insert it earlier. */
+function ensureArchivedHeader_(sh) {
+  var lastCol = Math.max(sh.getLastColumn(), HEADERS.length);
+  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  var i;
+  for (i = 0; i < headers.length; i++) {
+    if (String(headers[i] || '').trim() === 'Archived') return i + 1;
+  }
+  var col = HEADERS.length + 1;
+  for (i = headers.length - 1; i >= 0; i--) {
+    if (String(headers[i] || '').trim()) {
+      col = i + 2;
+      break;
+    }
+  }
+  sh.getRange(1, col).setValue('Archived');
+  return col;
+}
+
+function writeArchivedCell_(sh, rowIndex, flag) {
+  if (!rowIndex) return;
+  sh.getRange(rowIndex, ensureArchivedHeader_(sh)).setValue(!!flag);
+}
+
+function isArchivedFlag_(value) {
+  if (value === true || value === 1) return true;
+  if (value === false || value === 0 || value == null || value === '') return false;
+  var text = String(value).trim().toLowerCase();
+  return text === 'true' || text === 'yes' || text === '1' || text === 'y';
+}
+
+function archivedFromCell_(cell, payloadFlag) {
+  if (cell === '' || cell == null) return isArchivedFlag_(payloadFlag);
+  return isArchivedFlag_(cell);
 }
 
 function findRow_(sh, id) {
@@ -472,7 +537,9 @@ function readOrders_() {
   var sh = sheet_();
   var last = sh.getLastRow();
   if (last < 2) return [];
-  var values = sh.getRange(2, 1, last - 1, HEADERS.length).getValues();
+  var archivedCol = ensureArchivedHeader_(sh);
+  var width = Math.max(HEADERS.length, archivedCol);
+  var values = sh.getRange(2, 1, last - 1, width).getValues();
   var orders = [];
   for (var i = 0; i < values.length; i++) {
     var row = values[i];
@@ -480,10 +547,11 @@ function readOrders_() {
     var payload = {};
     try { payload = JSON.parse(String(row[13] || '{}')); } catch (err) { payload = {}; }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
-    // Live cells win for the three fields the office may edit in the sheet.
+    // Live cells win for the fields the office may edit in the sheet.
     var status = cellText_(row[2]) || payload.status || 'Pending';
     var emailStatus = cellText_(row[11]) || payload.emailStatus || '';
     var updatedAt = cellText_(row[12]) || payload.updatedAt || '';
+    var archived = archivedFromCell_(row[archivedCol - 1], payload.archived);
     orders.push({
       id: cellText_(row[0]),
       createdAt: cellText_(row[1]) || payload.createdAt || '',
@@ -497,6 +565,8 @@ function readOrders_() {
       notes: cellText_(row[10]) || payload.notes || '',
       emailStatus: emailStatus,
       updatedAt: updatedAt,
+      archived: archived,
+      archivedAt: archived ? scrubText_(payload.archivedAt, 80) : '',
       items: Array.isArray(payload.items) ? payload.items : [],
       hasUnpricedItems: !!payload.hasUnpricedItems,
       photoCount: Number(payload.photoCount || 0),
@@ -569,7 +639,9 @@ function compactPayload_(order) {
     photoCount: photoCount,
     hasSignature: hasSignature,
     emailStatus: scrubText_(order && order.emailStatus, 120),
-    updatedAt: scrubText_(order && order.updatedAt, 80)
+    updatedAt: scrubText_(order && order.updatedAt, 80),
+    archived: isArchivedFlag_(order && order.archived),
+    archivedAt: isArchivedFlag_(order && order.archived) ? scrubText_(order && order.archivedAt, 80) : ''
   };
   var json = JSON.stringify(compact);
   while (json.length > CELL_LIMIT && compact.items.length > 1) {

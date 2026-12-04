@@ -25,7 +25,7 @@ ok(gs.includes('Refusing to store attachment bytes.'), 'sheet writes refuse data
 ok(!/formsubmit/i.test(app), 'app no longer calls FormSubmit');
 ok(app.includes('EMAIL_TIMEOUT_MS = 90000'), 'email timeout is 90 seconds');
 ok(app.includes("state: 'timeout'") && app.includes('may still be sending'), 'timeout is a distinct result');
-ok(sw.includes("const CACHE = 'foxcrete-po-v12'"), 'service worker cache is foxcrete-po-v12');
+ok(sw.includes("const CACHE = 'foxcrete-po-v13'"), 'service worker cache is foxcrete-po-v13');
 ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/gmail.send'), 'manifest has the Gmail send scope');
 ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'), 'manifest keeps Sheets');
 ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/script.external_request'), 'manifest keeps UrlFetch');
