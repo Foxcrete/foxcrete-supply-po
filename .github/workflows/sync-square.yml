@@ -4,6 +4,8 @@
 # During CDT (UTC-5) the same UTC times are 8:30 AM through 6:00 PM Central.
 # A push made with GITHUB_TOKEN does not start the push-triggered Pages workflow,
 # so this workflow deploys public/ itself after a catalog change.
+# Upload and deploy are separate jobs. deploy-pages lists artifacts as soon as it
+# starts, and an artifact uploaded in the same job is often not visible yet.
 name: Sync Square catalog
 
 on:
@@ -25,19 +27,21 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 20
+          # This job does not install packages. Keep the v5+ npm auto-cache off
+          # in the job that holds the Square token.
+          package-manager-cache: false
 
       - name: Check Square token
         id: token
@@ -76,15 +80,22 @@ jobs:
 
       - name: Configure Pages
         if: steps.commit.outputs.changed == 'true'
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload public/
         if: steps.commit.outputs.changed == 'true'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: public
 
+  deploy:
+    needs: sync
+    if: ${{ success() && needs.sync.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        if: steps.commit.outputs.changed == 'true'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
