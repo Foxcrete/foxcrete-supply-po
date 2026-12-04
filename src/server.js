@@ -11,7 +11,7 @@ const POS_FILE = path.join(DATA, 'pos.json');
 const CATALOG_FILE = path.join(DATA, 'catalog.json');
 const PORT = Number(process.env.PORT || 3456);
 const WEBHOOK = process.env.PO_WEBHOOK_URL || '';
-const STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
+const STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
 
 fs.mkdirSync(UPLOADS, { recursive: true });
 if (!fs.existsSync(POS_FILE)) fs.writeFileSync(POS_FILE, '[]');

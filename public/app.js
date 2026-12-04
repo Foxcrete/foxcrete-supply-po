@@ -14,7 +14,8 @@
   let poCache = [], poStatusFilter = '', poQuery = '';
   const labelSel = new Set();
   const LS_POS = 'fx_pos';
-  const STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
+  // Statuses the office can set, in workflow order. Older saved POs may still say Reviewed.
+  const STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
   let serverMode = false;
 
   function readLocalPOs() {
@@ -884,7 +885,7 @@
   function showReceipt(po, emailResult, sheetResult) {
     $('#receiptBody').innerHTML = `<div class="drawer-head"><div><h2>PO Request Submitted</h2><div class="no-pay">No Payment Collected</div></div><button class="icon-btn" data-close="receiptModal">✕</button></div>
       <div class="drawer-body">
-        <div style="text-align:center;margin:6px 0 14px"><div style="font-size:44px">✅</div><div class="po-id" style="font-size:24px">${esc(po.id)}</div><span class="st st-${po.status}">${po.status}</span></div>
+        <div style="text-align:center;margin:6px 0 14px"><div style="font-size:44px">✅</div><div class="po-id" style="font-size:24px">${esc(po.id)}</div>${statusBadge(po.status)}</div>
         <div class="po-sub"><b>${esc(po.employeeName)}</b> · ${esc(po.jobName)}${po.jobAddress ? ' · ' + esc(po.jobAddress) : ''}${po.poRef ? ' · Ref ' + esc(po.poRef) : ''}</div>
         <div class="po-sub">${new Date(po.createdAt).toLocaleString()}</div>
         ${poItemsTable(po)}
@@ -898,9 +899,15 @@
   }
 
   // ---------- PO history ----------
+  function statusBadge(status) {
+    const label = String(status || '');
+    const token = label.replace(/[^A-Za-z0-9_-]/g, '') || 'unknown';
+    return `<span class="st st-${token}">${esc(label)}</span>`;
+  }
   function poItemsTable(po) {
+    const items = Array.isArray(po.items) ? po.items : [];
     return `<table style="margin-top:10px"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Total</th></tr></thead><tbody>
-      ${po.items.map(i => `<tr><td>${esc(i.name)}${i.variation ? ' — ' + esc(i.variation) : ''}<div class="po-sub">${i.custom ? 'Custom' : 'SKU ' + esc(i.sku)} · ${i.price != null ? fmt(i.price) : 'TBD'}</div></td><td class="r">${i.qty}</td><td class="r">${i.lineTotal != null ? fmt(i.lineTotal) : 'TBD'}</td></tr>`).join('')}
+      ${items.map(i => `<tr><td>${esc(i.name)}${i.variation ? ' — ' + esc(i.variation) : ''}<div class="po-sub">${i.custom ? 'Custom' : 'SKU ' + esc(i.sku)} · ${i.price != null ? fmt(i.price) : 'TBD'}</div></td><td class="r">${i.qty}</td><td class="r">${i.lineTotal != null ? fmt(i.lineTotal) : 'TBD'}</td></tr>`).join('')}
       <tr><th colspan="2">Total${po.hasUnpricedItems ? ' (+ TBD items)' : ''}</th><th class="r">${fmt(po.total)}</th></tr></tbody></table>`;
   }
   function mergeSheetOrders(remote, local) {
@@ -984,7 +991,7 @@
     }
     $('#poList').innerHTML = list.length ? list.map(p => `<div class="po" data-po="${esc(p.id)}">
       <div class="po-head"><div><div class="po-id">${esc(p.id)}</div><div class="po-sub">${esc(p.jobName)} · ${esc(p.employeeName)}</div><div class="po-sub">${new Date(p.createdAt).toLocaleString()}</div></div>
-      <div><div class="po-total">${fmt(p.total)}</div><div style="text-align:right"><span class="st st-${p.status}">${p.status}</span></div><div class="po-sub" style="text-align:right">${p.itemCount} items</div></div></div>
+      <div><div class="po-total">${fmt(p.total)}</div><div style="text-align:right">${statusBadge(p.status)}</div><div class="po-sub" style="text-align:right">${p.itemCount} items</div></div></div>
       <div class="po-body">
         ${p.jobAddress ? `<div class="po-sub">Job: ${esc(p.jobAddress)}</div>` : ''}${p.poRef ? `<div class="po-sub">PO Ref: ${esc(p.poRef)}</div>` : ''}${p.notes ? `<div class="po-sub">Notes: ${esc(p.notes)}</div>` : ''}
         ${poItemsTable(p)}

@@ -77,12 +77,12 @@ GitHub Actions workflow [`.github/workflows/sync-square.yml`](.github/workflows/
 4. After later edits to `scripts/google-apps-script.gs`, open **Deploy → Manage deployments → pencil → Version: New version → Deploy**. That keeps the same `/exec` URL. The shared catalog pins are stored in the script’s properties, not in another sheet tab. Pinning an item sends the list back.
 5. Catalog **Sync Stock** asks that web app to start the Square workflow. In the Apps Script editor, open **Project Settings → Script properties** and add `GITHUB_SYNC_TOKEN`: a fine-grained GitHub token with Actions read and write on this repo. The token stays in Apps Script and is never put in the web app.
 
-Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Sync updated at** with the phone’s local time, and status changes post back so every phone stays in sync. If that refresh fails, the banner says **Sync unsuccessful** and Refresh stays available. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh.
+Until that URL is set, the app keeps working as it does now. After it is set, each PO is still emailed to billing with its photos, and a copy without the photo files is written to the sheet. On GitHub Pages, PO History loads from the sheet (newest first), shows **Sync updated at** with the phone’s local time, and status changes post back so every phone stays in sync. If that refresh fails, the banner says **Sync unsuccessful** and Refresh stays available. Edits to Status, Email Status, or Updated At made in the sheet itself show up on the next refresh. Statuses are Pending, Staging, Billed, and Paid. A purchase order still marked Reviewed stays in PO History and can be changed to one of those four.
 
 ## API (Express only)
 
 - `GET /api/catalog` and `GET /catalog.json`
-- `GET /api/pos` · `POST /api/pos` · `PATCH /api/pos/:id` `{status: Pending|Reviewed|Staging|Billed}`
+- `GET /api/pos` · `POST /api/pos` · `PATCH /api/pos/:id` `{status: Pending|Staging|Billed|Paid}`
 - `GET /api/pos/export.csv` — one row per line item, for QuickBooks / accounting
 
 ## Notes

@@ -91,16 +91,92 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   // PO history
   await page.click('.bottom-nav [data-tab=office]'); await page.waitForSelector('.po');
   const filters = await page.$$eval('#statusFilter [data-s]', els => els.map(e => e.dataset.s).join(','));
-  ok(filters === ',Pending,Reviewed,Staging,Billed', 'status filters: ' + filters);
+  ok(filters === ',Pending,Staging,Billed,Paid', 'status filters: ' + filters);
+  ok(!(await page.textContent('#statusFilter')).includes('Reviewed'), 'Reviewed is not a filter chip');
   await page.click('.po-head');
   const segs = await page.$$eval('.po.open .seg [data-status]', els => els.map(e => e.dataset.status).join(','));
-  ok(segs === 'Pending,Reviewed,Staging,Billed', 'status selector: ' + segs);
-  await page.click('.po.open [data-status=Reviewed]'); await page.waitForTimeout(200);
-  ok((await page.textContent('.po .st')).includes('Reviewed'), 'status toggle -> Reviewed');
+  ok(segs === 'Pending,Staging,Billed,Paid', 'status selector: ' + segs);
   await page.click('.po.open [data-status=Staging]'); await page.waitForTimeout(200);
   ok((await page.textContent('.po .st')).includes('Staging'), 'status toggle -> Staging');
+  await page.click('.po.open [data-status=Billed]'); await page.waitForTimeout(200);
+  ok((await page.textContent('.po .st')).includes('Billed'), 'status toggle -> Billed');
+  await page.click('.po.open [data-status=Paid]'); await page.waitForTimeout(200);
+  ok((await page.textContent('.po .st')).includes('Paid'), 'status toggle -> Paid');
+  ok(await page.$eval('.po.open [data-status=Paid]', el => el.classList.contains('on')), 'Paid is the selected status');
+  const paidStyle = await page.$eval('.po .st.st-Paid', el => getComputedStyle(el).backgroundColor);
+  ok(paidStyle === 'rgb(42, 60, 109)', 'Paid badge uses navy: ' + paidStyle);
   ok(await page.$$eval('.po.open .po-photos img', a => a.length) === 2, 'photo + signature saved & shown');
   await shot(page, 'po_history.png');
+  const rejected = await page.evaluate(async () => {
+    const res = await fetch('/api/pos/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Reviewed' }) });
+    return res.status;
+  });
+  ok(rejected === 400, 'server rejects setting Reviewed: ' + rejected);
+  const accepted = await page.evaluate(async () => {
+    const res = await fetch('/api/pos/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: 'Paid' }) });
+    return res.status;
+  });
+  ok(accepted === 404, 'Paid passes status validation: ' + accepted);
+  await page.route(/\/api\/pos$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const res = await route.fetch();
+    const list = await res.json();
+    list.push({
+      id: 'PO-LEGACY-REVIEWED',
+      createdAt: '2020-01-15T15:04:00.000Z',
+      status: 'Reviewed',
+      employeeName: 'Legacy Clerk',
+      jobName: 'Reviewed Patio',
+      notes: 'Saved before Paid replaced Reviewed',
+      items: [{ name: 'Legacy board', variation: '', sku: 'LEG-1', qty: 1, price: 4, lineTotal: 4 }],
+      itemCount: 1,
+      total: 4,
+      photos: [],
+      signature: null,
+    });
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) });
+  });
+  await page.route(/\/api\/pos\/PO-LEGACY-REVIEWED$/, async (route) => {
+    const body = route.request().postDataJSON() || {};
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: 'PO-LEGACY-REVIEWED',
+        createdAt: '2020-01-15T15:04:00.000Z',
+        status: body.status,
+        updatedAt: new Date().toISOString(),
+        employeeName: 'Legacy Clerk',
+        jobName: 'Reviewed Patio',
+        items: [{ name: 'Legacy board', qty: 1, price: 4, lineTotal: 4 }],
+        itemCount: 1,
+        total: 4,
+        photos: [],
+        signature: null,
+      }),
+    });
+  });
+  await page.click('.bottom-nav [data-tab=office]');
+  await page.waitForSelector('[data-po="PO-LEGACY-REVIEWED"]');
+  const legacyBadge = await page.$eval('[data-po="PO-LEGACY-REVIEWED"] .st', el => el.textContent + ' ' + el.className);
+  ok(legacyBadge.includes('Reviewed') && legacyBadge.includes('st-Reviewed'), 'legacy Reviewed PO still renders: ' + legacyBadge);
+  await page.click('#statusFilter [data-s=Paid]');
+  ok(!(await page.textContent('#poList')).includes('PO-LEGACY-REVIEWED'), 'Paid filter hides legacy Reviewed');
+  await page.click('#statusFilter [data-s=""]');
+  ok((await page.textContent('#poList')).includes('Reviewed Patio'), 'All still lists the legacy Reviewed PO');
+  await page.fill('#poSearch', 'Reviewed');
+  await page.waitForTimeout(200);
+  ok((await page.textContent('#poList')).includes('PO-LEGACY-REVIEWED'), 'search still finds Reviewed');
+  await page.fill('#poSearch', '');
+  await page.waitForTimeout(200);
+  await page.click('[data-po="PO-LEGACY-REVIEWED"] .po-head');
+  const legacySegs = await page.$$eval('[data-po="PO-LEGACY-REVIEWED"] .seg [data-status]', els => els.map(e => e.dataset.status).join(','));
+  ok(legacySegs === 'Pending,Staging,Billed,Paid', 'legacy PO offers the current statuses');
+  await page.click('[data-po="PO-LEGACY-REVIEWED"] [data-status=Paid]');
+  await page.waitForTimeout(200);
+  ok((await page.textContent('[data-po="PO-LEGACY-REVIEWED"] .st')).includes('Paid'), 'legacy Reviewed PO updates to Paid');
+  await page.unroute(/\/api\/pos$/);
+  await page.unroute(/\/api\/pos\/PO-LEGACY-REVIEWED$/);
   const csv = await page.evaluate(() => fetch('/api/pos/export.csv').then(r => r.text()));
   ok(csv.includes(rid) && csv.includes('2x4 Form Boards'), 'CSV export contains PO lines');
   // labels
