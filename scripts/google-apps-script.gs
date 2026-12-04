@@ -39,7 +39,8 @@ var HEADERS = [
   'Updated At',
   'Payload JSON'
 ];
-var STATUSES = ['Pending', 'Reviewed', 'Staging', 'Billed'];
+// Statuses the office can set. Older rows may still say Reviewed; reads return that cell as stored.
+var STATUSES = ['Pending', 'Staging', 'Billed', 'Paid'];
 var CELL_LIMIT = 45000;
 var PIN_PROP = 'FOXCRETE_PINNED_ITEMS';
 var PIN_TIME_PROP = 'FOXCRETE_PINNED_UPDATED_AT';
@@ -155,7 +156,7 @@ function updateStatus_(id, status) {
   id = String(id || '');
   status = String(status || '');
   if (!id) return json_({ ok: false, error: 'PO # is required.' });
-  if (STATUSES.indexOf(status) === -1) return json_({ ok: false, error: 'Status must be Pending, Reviewed, Staging, or Billed.' });
+  if (STATUSES.indexOf(status) === -1) return json_({ ok: false, error: 'Status must be Pending, Staging, Billed, or Paid.' });
   var sh = sheet_();
   var rowIndex = findRow_(sh, id);
   if (!rowIndex) return json_({ ok: false, error: 'Not found' });

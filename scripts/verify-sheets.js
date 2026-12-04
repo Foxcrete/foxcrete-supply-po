@@ -135,6 +135,12 @@ const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) process
   await page.click('#sheetRefresh');
   await page.waitForSelector('.po');
   ok((await page.textContent('#poList')).includes('Staging'), 'refresh keeps the sheet status');
+  await page.click('.po-head');
+  await page.click('.po.open [data-status=Paid]');
+  await page.waitForTimeout(400);
+  const paidCall = posts.find(call => call.body.action === 'status' && call.body.id === poId && call.body.status === 'Paid');
+  ok(!!paidCall, 'paid status posts to the sheet');
+  ok((await page.textContent('.po .st')).includes('Paid'), 'status updates to Paid');
 
   if (process.exitCode) process.exit(process.exitCode);
   console.log('sheet backup checks passed without contacting Google or billing@');

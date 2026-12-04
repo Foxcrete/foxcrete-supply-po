@@ -123,7 +123,8 @@ form label input,form label textarea{margin-top:4px;font-weight:400}
 .po-id{font-weight:900;font-family:ui-monospace,Menlo,monospace}.po-sub{font-size:13px;color:var(--muted)}
 .po-total{font-weight:900;font-size:18px;text-align:right}
 .st{display:inline-block;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;margin-top:4px}
-.st-Pending{background:#fef3c7;color:#92400e}.st-Reviewed{background:#dbeafe;color:#1e40af}.st-Staging{background:#ede9fe;color:#5b21b6}.st-Billed{background:#dcfce7;color:#166534}
+/* Reviewed is no longer selectable. The badge stays so older saved POs still render. */
+.st-Pending{background:#fef3c7;color:#92400e}.st-Reviewed{background:#dbeafe;color:#1e40af}.st-Staging{background:#ede9fe;color:#5b21b6}.st-Billed{background:#dcfce7;color:#166534}.st-Paid{background:#2a3c6d;color:#fff}
 .po-body{border-top:1px solid var(--line);padding:12px;display:none}.po.open .po-body{display:block}
 .po-body table{width:100%;border-collapse:collapse;font-size:13px}.po-body td,.po-body th{padding:6px 4px;border-bottom:1px solid #eef0f2;text-align:left}.po-body td.r,.po-body th.r{text-align:right}
 .po-photos{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.po-photos img{width:90px;height:90px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
