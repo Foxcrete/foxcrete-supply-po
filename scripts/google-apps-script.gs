@@ -21,14 +21,17 @@
  * is a simple CORS request (no preflight). Photos and signatures are
  * never stored here — only a count and a hasSignature flag.
  *
- * doPost action "send_email" emails billing@foxcretesupply.com from this
- * deployment (GmailApp). Photo and signature bytes arrive as base64 data
- * URLs, are attached with Utilities.newBlob, and are then discarded.
- * They are never written to Drive, this sheet, the payload column, or
- * Script Properties (a property value is only 9 KB). After pasting an
- * update, Deploy → Manage deployments → pencil → Version: New version
- * → Deploy, and authorize the Gmail send scope once. Scopes live in
- * scripts/appsscript.json — merge oauthScopes into this project's manifest.
+ * doPost action "send_email" emails billing@foxcretesupply.com from
+ * office@foxcreteconstruction.com when that address is a Send-mail-as
+ * alias on the deploying account (GmailApp). Reply-To is office@.
+ * The display name stays "Foxcrete Supply PO". Photo and signature bytes
+ * arrive as base64 data URLs, are attached with Utilities.newBlob, and
+ * are then discarded. They are never written to Drive, this sheet, the
+ * payload column, or Script Properties (a property value is only 9 KB).
+ * Paste Code.gs and appsscript.json, run authorizeEmail, click Allow,
+ * then Deploy → Manage deployments → pencil → Version: New version → Deploy.
+ * Scopes live in scripts/appsscript.json. GmailApp.getAliases needs
+ * https://mail.google.com/ — gmail.send alone is not enough.
  *
  * doPost action "archive" takes {id, archived: true|false}. It appends an
  * Archived column after the existing columns when that header is missing
@@ -60,10 +63,16 @@ var CELL_LIMIT = 45000;
 var PIN_PROP = 'FOXCRETE_PINNED_ITEMS';
 var PIN_TIME_PROP = 'FOXCRETE_PINNED_UPDATED_AT';
 var BILLING_EMAIL = 'billing@foxcretesupply.com';
+var FROM_EMAIL = 'office@foxcreteconstruction.com';
 // Gmail allows 25 MB of attachments. Reject before send, above the app's
 // ~3.5 MB client cap, so a normal PO is mailed once and an oversized
 // request can be retried without files.
 var MAX_EMAIL_ATTACH_BYTES = 20 * 1024 * 1024;
+
+/** Run this once from the editor (Run → authorizeEmail) and click Allow. */
+function authorizeEmail() {
+  GmailApp.getAliases();
+}
 
 function doGet(e) {
   try {
@@ -254,10 +263,18 @@ function sendPoEmail_(body) {
   try {
     var options = {
       htmlBody: mail.html,
-      replyTo: BILLING_EMAIL,
+      replyTo: FROM_EMAIL,
       name: 'Foxcrete Supply PO'
     };
     if (mail.attachments.length) options.attachments = mail.attachments;
+    var aliases = GmailApp.getAliases() || [];
+    var want = String(FROM_EMAIL).toLowerCase();
+    var hasAlias = false;
+    for (var i = 0; i < aliases.length; i++) {
+      if (String(aliases[i] || '').toLowerCase() === want) { hasAlias = true; break; }
+    }
+    if (hasAlias) options.from = FROM_EMAIL;
+    else Logger.log('Warning: ' + FROM_EMAIL + ' is not a Send-mail-as alias. Sending from the account that owns the deployment.');
     GmailApp.sendEmail(BILLING_EMAIL, mail.subject, mail.text, options);
   } catch (err) {
     return json_({ ok: false, error: safeMailError_(err) });
@@ -468,6 +485,7 @@ function safeMailError_(err) {
   if (/too large|attachments? size|attachment size|size limit|exceeds the maximum|payload size|entity too large|larger than/i.test(message)) {
     return 'Attachments are too large';
   }
+  if (/permission/i.test(message)) return 'Email permission missing - authorize the script';
   if (!message || message.length > 180 || message.indexOf('base64') !== -1 || message.indexOf('data:image') !== -1) {
     return 'Email did not send.';
   }
